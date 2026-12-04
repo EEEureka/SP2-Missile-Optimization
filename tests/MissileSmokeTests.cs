@@ -1,0 +1,605 @@
+using System;
+using Unity.Mathematics;
+
+namespace SP2MissileSmoke
+{
+    internal static class MissileSmokeTests
+    {
+        private static readonly float3 Aft = new float3(-1f, 0f, 0f);
+
+        private static void Check(bool passed, string message)
+        {
+            if (!passed) throw new Exception(message);
+        }
+
+        private static SmokeProfile Profile(float lifetime = 30f) => new SmokeProfile {
+            Width = 1.2f, EmitterScale = 1f, ExpansionRate = 6f, Density = 0.92f, Lifetime = lifetime,
+            SegmentLength = 173.11f, MaxParticleSize = 0.5f
+        };
+
+        private static SmokeTrailHistory Emit(int frames = 60, float fps = 60f)
+        {
+            var h = new SmokeTrailHistory(931);
+            var profile = Profile();
+            for (int i = 0; i <= frames; i++)
+            {
+                h.Advance(1f/fps, 5f, 0f);
+                h.Record(new float3(i*900f/fps, 180f, 0f), Aft, 1f/fps, profile, 5f);
+            }
+            return h;
+        }
+
+        private static void CheckPlumeWidth()
+        {
+            var p = Profile();
+            p.Width = 4f;
+            p.EmitterScale = 2f;
+            Check(p.WidthAt(0f) == 8f, "craft smoke scale or nozzle width lost");
+            float oneSecond = p.WidthAt(1f);
+            Check(oneSecond > 2.5f * p.NozzleWidth, "fresh exhaust still looks like a thread at 30 s lifetime");
+            var h = new SmokeTrailHistory(4);
+            h.Record(float3.zero, Aft, 0.02f, p, 1f);
+            h.Record(new float3(10f,0,0), Aft, 0.02f, p, 1f);
+            Check(h.Tip.Size == p.WidthAt(0f), "nozzle discontinuity");
+            float last = p.WidthAt(0f);
+            for (int i = 1; i <= 300; i++)
+            {
+                float width = p.WidthAt(i * 0.1f);
+                Check(width > last && width - last <= p.NozzleWidth * p.ExpansionRate * 0.1001f,
+                    "plume stopped expanding or exceeded expansion speed");
+                last = width;
+            }
+            Check(p.WidthAt(35f) > last, "plume width must grow past the old lifetime-based limit");
+            p.Lifetime = 4f;
+            Check(p.WidthAt(1f) == oneSecond, "changes to lifetime must not change the expansion speed");
+            p.EmitterScale = 1f;
+            Check(p.WidthAt(1f) == oneSecond * 0.5f, "authored scale must apply equally at every age");
+            p.ExpansionRate = 0f;
+            Check(p.WidthAt(0f) == p.WidthAt(1f) && p.WidthAt(30f) == 4f, "constant-width mode");
+            p.EmitterScale = 0f;
+            h.Record(new float3(20f,0,0), Aft, 0.02f, p, 1f);
+            Check(!h.HasTip, "disabled craft exhaust should stop emitting");
+        }
+
+        private static void CheckFreeDrift()
+        {
+            var trail = Emit();
+            var slow = trail.Sections[0];
+            var fine = slow;
+            float3 previous = slow.Position;
+            float3 initialDirection = slow.Pull;
+            bool turnedAcrossInitialDirection = false;
+            const float speed = 5f;
+            for (int i = 0; i < 780; i++)
+            {
+                slow.Advance(1f/30f, speed, 0f);
+                for (int j = 0; j < 4; j++)
+                    fine.Advance(1f/120f, speed, 0f);
+                float3 movement = slow.Position - previous;
+                Check(math.length(movement) <= speed/30f + 0.001f, "turbulence exceeds velocity bound");
+                turnedAcrossInitialDirection |= math.dot(movement, initialDirection) < -0.005f;
+                previous = slow.Position;
+            }
+            Check(turnedAcrossInitialDirection, "eddies never changed direction");
+            Check(math.distance(slow.Position, fine.Position) < 0.02f, "different frame rates change integrated drift");
+            float3 before = slow.Position;
+            slow.Advance(0.1f, 0f, 0f);
+            Check(math.distance(before, slow.Position) < 0.0001f, "reducing speed pulled existing smoke back");
+        }
+
+        private static void CheckExhaustMotion()
+        {
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 100f;
+            profile.ExhaustDeceleration = 100f / 0.24f;
+            var trail = new SmokeTrailHistory(29);
+            float3 nozzle = new float3(100f, 50f, 20f);
+            const float dt = 1f / 60f;
+            trail.Record(nozzle, Aft, dt, profile, 0f);
+            var marker = trail.Tip;
+            Check(trail.HasTip && math.distance(marker.Position, nozzle) == 0f, "active tip must anchor at the nozzle");
+
+            marker.Advance(0.12f, 0f, 0f);
+            float firstStep = math.distance(nozzle, marker.Position);
+            Check(math.abs(marker.ExhaustStopAge - 0.24f) < 0.0001f &&
+                math.abs(firstStep - 9f) < 0.0001f, "constant-deceleration displacement");
+            float3 firstPosition = marker.Position;
+            marker.Advance(0.12f, 0f, 0f);
+            Check(math.abs(math.distance(firstPosition, marker.Position) - 3f) < 0.0001f,
+                "the second half of the jet must travel more slowly");
+            var windy = marker;
+            windy.Wind = new float3(0f, 4f, 0f);
+            windy.Advance(2f, 0f, 1f);
+            Check(windy.Position.y > nozzle.y + 7f && math.abs(windy.Position.x - (nozzle.x - 12f)) < 0.001f,
+                "old smoke must settle into wind without further rearward movement");
+
+            for (int i = 0; i < 30; i++)
+            {
+                trail.Advance(dt, 0f, 0f);
+                trail.Record(nozzle, Aft, dt, profile, 0f);
+            }
+            Check(trail.Sections.Count > 8 && trail.Sections[0].Position.x < nozzle.x - 11f,
+                "stationary nozzle did not lay down a rearward plume");
+            var beforeTurn = trail.Sections[0];
+            float3 turnDirection = new float3(0f, 0f, -1f);
+            for (int i = 0; i < 8; i++)
+            {
+                trail.Advance(dt, 0f, 0f);
+                trail.Record(nozzle, turnDirection, dt, profile, 0f);
+            }
+            Check(math.distance(trail.Sections[0].ExhaustVelocity, beforeTurn.ExhaustVelocity) == 0f &&
+                trail.Sections[trail.Sections.Count - 1].Position.z < nozzle.z - 0.01f, "nozzle yaw rotated existing smoke");
+            int count = trail.Sections.Count;
+            trail.Break();
+            trail.Advance(0.12f, 0f, 0f);
+            Check(!trail.HasTip && trail.Sections.Count == count + 1 &&
+                trail.Sections[count].Position.z < nozzle.z - 7f, "burnout must release its last smoke parcel");
+
+            var moving = new SmokeTrailHistory(39);
+            var nozzleVelocity = new float3(0f, 50f, 0f);
+            moving.Record(nozzle, Aft, dt, profile, 0f, nozzleVelocity);
+            moving.Record(nozzle + new float3(0f, 3f, 0f), Aft, 0.06f, profile, 0f, nozzleVelocity);
+            Check(math.distance(moving.Tip.ExhaustVelocity, new float3(-100f, 50f, 0f)) < 0.0001f,
+                "initial smoke motion must inherit nozzle movement");
+            var slow = moving.Tip;
+            var fast = moving.Tip;
+            for (int i = 0; i < 30; i++) slow.Advance(1f/30f, 0f, 0f);
+            for (int i = 0; i < 120; i++) fast.Advance(1f/120f, 0f, 0f);
+            Check(math.distance(slow.Position, fast.Position) < 0.0001f, "jet displacement changed with frame rate");
+
+            profile.ExhaustBaseSpeed = 0f;
+            var disabled = new SmokeTrailHistory(29);
+            disabled.Record(nozzle, Aft, dt, profile, 0f);
+            disabled.Record(nozzle, Aft, dt, profile, 0f);
+            Check(disabled.Sections.Count == 0 && math.lengthsq(disabled.Tip.ExhaustVelocity) == 0f,
+                "zero exhaust distance must disable movement and stationary jet sampling");
+        }
+
+        private static void CheckViewportLimit()
+        {
+            // With a 90 degree vertical FOV, a 10 m radius at 20 m fills half the viewport.
+            var perspective = new SmokePuffLayout.ViewportLimit(1f, 30f, false);
+            Check(perspective.MaxRadius(50f, Profile().MaxParticleSize) == 10f, "perspective limit must use camera-relative depth");
+            Check(perspective.MaxRadius(50f, 0.25f) == 5f, "source-specific particle limit lost");
+            Check(perspective.MaxRadius(50f, 0f) == 0f && perspective.MaxRadius(25f, 0.5f) == 0f,
+                "zero-size source or particle behind the perspective camera");
+            var zoom = new SmokePuffLayout.ViewportLimit(4f, 30f, false);
+            Check(zoom.MaxRadius(50f, 0.5f) == 2.5f, "zoom must reduce the world-space radius limit");
+            var ortho = new SmokePuffLayout.ViewportLimit(-0.25f, 30f, true);
+            Check(ortho.MaxRadius(10f, 0.5f) == 2f && ortho.MaxRadius(500f, 0.5f) == 2f,
+                "orthographic limit depends on depth or projection sign");
+        }
+
+        private static void CheckCameraBudget()
+        {
+            var budget = new SmokePuffBudget();
+            var grid = new SmokePuffLayout.Grid(100.25f, 3500.25f, 1f);
+            foreach (float eye in new[] { -5f, 1380.375f, 5200f })
+            {
+                budget.Clear();
+                // A long span crosses the camera. A merged strip and a disconnected
+                // puff compete for the same slots as the individual grid samples.
+                budget.Grid(0, grid, 100.25f, 3500.25f, new float3(-eye, 0, 0), new float3(3400, 0, 0));
+                budget.Point(-1, new float3(0, 0.1f, 0));
+                budget.Point(1, new float3(0, 7.7f, 0));
+                budget.Begin();
+                var expected = new float[grid.End - grid.First + 2];
+                for (int i = grid.First; i < grid.End; i++)
+                    expected[i - grid.First] = math.abs(i * grid.Step - 100.25f - eye);
+                expected[expected.Length - 2] = 0.1f;
+                expected[expected.Length - 1] = 7.7f;
+                Array.Sort(expected);
+                for (int rank = 0; rank < SmokePuffLayout.SectionBudget; rank++)
+                {
+                    budget.TakeNearest(out int source, out int cell);
+                    float distance = source == 0 ? math.abs(cell * grid.Step - 100.25f - eye) : source == -1 ? 0.1f : 7.7f;
+                    Check(math.abs(distance - expected[rank]) < 0.001f, "budget did not select the nearest group");
+                }
+            }
+            float previous = 1f;
+            for (int rank = 0; rank < SmokePuffLayout.SectionBudget; rank++)
+            {
+                float weight = SmokePuffBudget.Opacity(rank);
+                Check(rank > SmokePuffBudget.FadeStart || weight == 1f, "near puff lost density");
+                Check(weight <= previous && previous - weight < 0.02f, "far budget fade jumped");
+                previous = weight;
+            }
+            Check(previous == 0f, "last budget slot must already be transparent");
+            budget.Clear();
+            budget.Grid(5, grid, 100.25f, 3500.25f, new float3(30f, 0f, 0f), new float3(3400f, 0f, 0f),
+                prioritizeLast: true);
+            budget.Begin();
+            budget.TakeNearest(out var tipSource, out var tipCell);
+            Check(tipSource == 5 && tipCell == grid.End - 1, "active nozzle lost its adjoining cell");
+            for (int i = grid.First; i < grid.End - 1; i++)
+            {
+                budget.TakeNearest(out var source, out var cell);
+                Check(source == 5 && cell == i, "reserved cell duplicated or changed the order of the other cells");
+            }
+        }
+
+        public static void Main()
+        {
+            CheckHotExhaust();
+            CheckCameraBudget();
+            CheckViewportLimit();
+            CheckPuffDensity();
+            CheckFarSmokeLod();
+            CheckPuffAgeThinning();
+            CheckPlumeWidth();
+            CheckFreeDrift();
+            CheckExhaustMotion();
+            CheckThrustLinkedExhaust();
+            CheckImmediateAmbientMotion();
+            CheckAsynchronousNozzleSamples();
+            CheckTwoStageExpansion();
+            var sampleTrail = Emit();
+            Check(sampleTrail.HasTip && sampleTrail.Sections.Count > 20, "missing distance samples");
+            Check(sampleTrail.Tip.Position.x == 900f, "head detached from nozzle");
+            var first = sampleTrail.Sections[0];
+            var second = sampleTrail.Sections[1];
+            Check(math.distance(first.Pull, second.Pull) < 0.4f, "neighboring smoke parcels disagree");
+
+            var fresh = sampleTrail.Tip;
+            float3 previous = fresh.Position;
+            for (int i = 0; i < 48; i++)
+            {
+                fresh.Advance(1f/60f, 5f, 0f);
+                float3 next = fresh.Position;
+                Check(math.dot(fresh.Pull, next-previous) > 0f, "short-term stretch reversed in still air");
+                previous = next;
+            }
+            var moving = Emit();
+            var still = Emit();
+            for (int i = 0; i < moving.Sections.Count; i++)
+                moving.SetWind(i, new float3(0, 0, 5f));
+            moving.Advance(1f, 5f, 1f);
+            still.Advance(1f, 5f, 0f);
+            Check(math.distance(moving.Sections[0].Position - still.Sections[0].Position, new float3(0,0,5f)) < 0.001f,
+                "wind should advect the plume independently");
+            float3 tipPosition = sampleTrail.Tip.Position;
+            sampleTrail.Break();
+            Check(math.distance(sampleTrail.Sections[sampleTrail.Sections.Count-1].Position, tipPosition) < 0.001f,
+                "last emitted smoke must survive cutoff");
+            Check(!sampleTrail.HasTip, "burnout still draws a nozzle");
+            sampleTrail.Advance(14f, 5f, 0f);
+            Check(sampleTrail.Sections.Count > 0 && sampleTrail.Sections[0].Alpha < first.Alpha, "old smoke lifetime or fade");
+            sampleTrail.Advance(31f, 5f, 0f);
+            Check(sampleTrail.Sections.Count == 0, "expired smoke kept alive");
+
+            var h = Emit(3600);
+            Check(h.Sections.Count <= SmokeTrailHistory.Capacity && h.Sections[0].Age > 29f, "capacity cuts off normal lifetime");
+            int strip = h.Tip.Strip;
+            var p = Profile();
+            h.Record(new float3(-1000,0,0), Aft, 1f/60f, p, 5f);
+            h.Record(new float3(-990,0,0), Aft, 1f/60f, p, 5f);
+            Check(h.Tip.Strip != strip, "teleport bridged");
+            strip = h.Tip.Strip;
+            h.Break();
+            h.Record(new float3(1,2,3), Aft, 1f/60f, p, 5f);
+            h.Record(new float3(4,2,3), Aft, 1f/60f, p, 5f);
+            Check(h.Tip.Strip != strip, "restart bridged two strips");
+            p.Density = 0f;
+            h.Record(new float3(8,2,3), Aft, 1f/60f, p, 5f);
+            Check(!h.HasTip, "zero density still emits");
+            var slow = Emit(30, 30);
+            var fast = Emit(120, 120);
+            Check(math.abs(slow.Sections.Count-fast.Sections.Count) <= 1 &&
+                math.distance(slow.Sections[0].Position,fast.Sections[0].Position) < 0.02f, "frame rate changed path");
+            Console.WriteLine("PASS two-stage expansion, immediate ambient motion, puff LOD and lifetime thinning, nozzle samples, burnout and capacity");
+        }
+
+        private static void CheckHotExhaust()
+        {
+            Check(SmokeExhaustHeat.ResolveThrust(null) == 20000f &&
+                SmokeExhaustHeat.ResolveThrust(float.NaN) == 20000f &&
+                SmokeExhaustHeat.ResolveThrust(-1f) == 20000f &&
+                SmokeExhaustHeat.ResolveThrust(0f) == 0f &&
+                SmokeExhaustHeat.ResolveThrust(90427.82f) == 90427.82f,
+                "visual thrust defaults must preserve provided forces and explicit zero");
+            Check(SmokeExhaustHeat.ScaleLength(50f, 20000f, 0.12f) == 50f &&
+                SmokeExhaustHeat.ScaleLength(50f, 40000f, 0.12f) == 100f &&
+                SmokeExhaustHeat.ScaleLength(50f, 20000f, 0.24f) == 12.5f &&
+                math.abs(SmokeExhaustHeat.ScaleLength(50f, 90427.82f, 0.27f) - 44.6557f) < 0.001f &&
+                math.abs(SmokeExhaustHeat.ScaleLength(50f, 464353f, 0.47f) - 75.6755f) < 0.001f,
+                "glow length did not scale from the reference dimensions");
+            Check(math.abs(SmokeExhaustHeat.ScaleLength(50f, SmokeExhaustHeat.ResolveThrust(null), float.NaN) - 8f) < 0.001f &&
+                math.abs(SmokeExhaustHeat.ScaleLength(50f, 20000f, 0f) - 8f) < 0.001f,
+                "missing thrust or diameter must use the visual defaults");
+            Check(SmokeExhaustHeat.ScaleLength(50f, 0f, 0.12f) == 0f &&
+                SmokeExhaustHeat.ScaleLength(50f, -1f, 0.12f) == 0f &&
+                SmokeExhaustHeat.ScaleLength(50f, float.NaN, 0.12f) == 0f &&
+                SmokeExhaustHeat.ScaleLength(50f, float.PositiveInfinity, 0.12f) == 0f &&
+                SmokeExhaustHeat.ScaleLength(0f, 40000f, 0.12f) == 0f,
+                "zero thrust or disabled glow should leave only smoke");
+
+            var history = new SmokeTrailHistory(194u);
+            var profile = Profile();
+            for (int i = 0; i < 40; i++)
+            {
+                history.Advance(0.02f, 0f, 0f);
+                history.Record(new float3(2f * i, 0f, 0f), Aft, 0.02f, profile, 0f);
+            }
+            int head = history.Sections.Count;
+            var heat = new SmokeExhaustHeat();
+            heat.Update(history, 18f);
+            Check(heat.At(head, head, 0f) == 1f && heat.At(0, 0, 0f) == 0f,
+                "only the new exhaust should glow");
+            int sample = head - 1;
+            while (history.Tip.Position.x - history.Sections[sample].Position.x < 12f)
+                sample--;
+            Check(heat.At(sample, sample, 0f) > 0f, "18 m exhaust failed to cover its inner section");
+            heat.Update(history, 10f);
+            Check(heat.At(sample, sample, 0f) == 0f, "shorter exhaust did not shorten the glow");
+            heat.Update(history, 0f);
+            Check(heat.At(head, head, 0f) == 0f, "zero length must disable glow");
+            history.Break();
+            history.Advance(0.08f, 0f, 0f);
+            heat.Update(history, 18f);
+            float cooling = heat.At(head, head, 0f);
+            Check(cooling > 0f && cooling < 1f, "burnout should cool remaining exhaust smoothly");
+            history.Advance(0.12f, 0f, 0f);
+            heat.Update(history, 18f);
+            Check(heat.At(head, head, 0f) == 0f, "spent exhaust should no longer glow");
+            history.Record(history.Sections[head].Position, Aft, 0.02f, profile, 0f);
+            heat.Update(history, 18f);
+            Check(heat.At(head, head, 0f) == 0f, "a second ignition heated up the previous trail");
+        }
+
+        private static void CheckTwoStageExpansion()
+        {
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 80f;
+            profile.ExhaustDeceleration = 200f;
+            profile.FirstStageScale = 4f;
+            var trail = new SmokeTrailHistory(81);
+            trail.Record(float3.zero, Aft, 0.01f, profile, 5f);
+            var knot = trail.Tip;
+            float transition = knot.ExhaustStopAge;
+            Check(math.abs(transition - 0.4f) < 0.0001f &&
+                knot.Size == profile.NozzleWidth, "smoke must start at the nozzle width with an active jet phase");
+
+            const float delta = 0.0001f;
+            float Width(float age) => profile.WidthAt(age, transition);
+            foreach (float scale in new[] { 1f, 4f, 16f })
+            {
+                profile.FirstStageScale = scale;
+                float width = Width(transition);
+                float slopeBefore = (width - Width(transition - delta)) / delta;
+                float slopeAfter = (Width(transition + delta) - width) / delta;
+                Check(width == profile.NozzleWidth * scale &&
+                    math.abs(slopeBefore) < 0.06f && math.abs(slopeAfter) < 0.06f,
+                    "the configured width and its growth rate must be continuous at the handoff");
+                Check(math.abs((Width(transition + 2f) - width) -
+                    (profile.WidthAt(1.94f) - profile.NozzleWidth)) < 0.0001f,
+                    "after easing in, growth must follow the previous expansion curve");
+            }
+            profile.FirstStageScale = 4f;
+            knot.Advance(transition + 0.1f, 5f, 0f);
+            Check(math.abs(knot.Size - Width(knot.Age)) < 0.0001f && math.lengthsq(knot.TurbulenceOffset) > 0f,
+                "the two-stage width must be applied to simulated smoke");
+            profile.ExpansionRate = 0f;
+            Check(profile.WidthAt(1f, transition) == profile.NozzleWidth * 4f,
+                "zero ambient expansion must hold the configured first-stage width");
+            Check(profile.WidthAt(1f, 0f) == profile.NozzleWidth, "disabled backwash must not add jet expansion");
+        }
+
+
+        private static void CheckImmediateAmbientMotion()
+        {
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 50f;
+            profile.ExhaustDeceleration = 100f;
+            var trail = new SmokeTrailHistory(9127);
+            trail.Record(float3.zero, Aft, 0.01f, profile, 5f);
+            var smoke = trail.Tip;
+            var jet = smoke;
+            smoke.Wind = new float3(3f, 0f, 0f);
+            smoke.Advance(0.01f, 5f, 1f);
+            jet.Advance(0.01f, 0f, 0f);
+            Check(math.length(smoke.TurbulenceOffset) > 0.005f && math.abs(smoke.WindOffset.x - 0.03f) < 0.0001f,
+                "ambient motion must start in the first simulation interval");
+            Check(math.distance(smoke.Position - jet.Position, smoke.WindOffset + smoke.TurbulenceOffset) < 0.0001f,
+                "fresh exhaust must receive jet and ambient motion together");
+            smoke.Advance(0.6f, 5f, 1f);
+            float3 previous = smoke.Position;
+            float3 wet = smoke.WindOffset + smoke.TurbulenceOffset;
+            smoke.Advance(0.2f, 5f, 1f);
+            Check(math.distance(smoke.Position - previous, smoke.WindOffset + smoke.TurbulenceOffset - wet) < 0.0001f &&
+                math.distance(smoke.Position, previous) > 0.02f, "smoke must continue in the ambient flow after the jet stops");
+        }
+
+        private static void CheckThrustLinkedExhaust()
+        {
+            const float dt = 0.01f;
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 12f / 0.49f;
+            profile.ExhaustDeceleration = profile.ExhaustBaseSpeed / 0.98f;
+            var velocity = new float3(1200f, 320f, 0f);
+            var rearwardSpeed = 0f;
+            var activeTime = 0f;
+            foreach (float thrust in new[] { 0f, float.NaN, 100000f, 450000f })
+            {
+                profile.ExhaustThrust = thrust;
+                var trail = new SmokeTrailHistory(31);
+                trail.Record(float3.zero, Aft, dt, profile, 0f, velocity);
+                var knot = trail.Tip;
+                knot.Advance(dt, 0f, 0f);
+                float speed = math.dot(knot.Position / dt, Aft);
+                Check(speed > 20f && speed >= rearwardSpeed, "the jet is carried forward or does not respond to thrust");
+                Check(math.dot(knot.Position, velocity) < 0f && math.abs(knot.Position.y) <= -0.5f * knot.Position.x + 0.0001f,
+                    "lateral inheritance overwhelms the aft jet");
+                if (thrust > 0f)
+                    Check(speed > rearwardSpeed + 5f && knot.ExhaustStopAge > activeTime,
+                        "higher initial speed should also take longer to reach ambient flow");
+                rearwardSpeed = speed;
+                activeTime = knot.ExhaustStopAge;
+            }
+            profile.ExhaustBaseSpeed = 0f;
+            var disabled = new SmokeTrailHistory(31);
+            disabled.Record(float3.zero, Aft, dt, profile, 0f, velocity);
+            var tip = disabled.Tip;
+            tip.Advance(dt, 0f, 0f);
+            Check(math.lengthsq(tip.Position) == 0f, "higher thrust must not override disabled exhaust");
+        }
+
+        private static void CheckAsynchronousNozzleSamples()
+        {
+            const float speed = 550f;
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 60f / 0.49f;
+            profile.ExhaustDeceleration = profile.ExhaustBaseSpeed / 0.98f;
+            profile.ExhaustThrust = 450000f;
+            foreach (int fps in new[] { 30, 60, 120 })
+            {
+                foreach (bool hasVelocity in new[] { true, false })
+                {
+                    var trail = new SmokeTrailHistory(19);
+                    float3? velocity = hasVelocity ? new float3(speed, 0f, 0f) : (float3?)null;
+                    float dt = 1f / fps;
+                    for (int frame = 0; frame <= fps * 5; frame++)
+                    {
+                        trail.Advance(dt, 0f, 0f);
+                        int physicsTick = frame * 50 / fps;
+                        float x = physicsTick * (speed / 50f);
+                        trail.Record(new float3(x, 0f, 0f), Aft, dt, profile, 0f, velocity);
+                    }
+                    trail.Break();
+                    trail.Advance(2f, 0f, 0f);
+                    Check(trail.Sections.Count > 100, "duplicate nozzle poses starved the trail");
+                    float previous = trail.Sections[0].Position.x;
+                    foreach (var knot in trail.Sections)
+                    {
+                        float span = knot.Position.x - previous;
+                        Check(span >= -0.05f && span < 45f, "asynchronous pose sampling folded or tore the ribbon");
+                        previous = knot.Position.x;
+                    }
+                }
+            }
+        }
+
+        private static void CheckPuffDensity()
+        {
+            float previous = 0f;
+            for (int i = 0; i <= 24; i++)
+            {
+                float density = math.lerp(SmokePuffLayout.MinDensity, SmokePuffLayout.MaxDensity, i / 24f);
+                float spacing = SmokePuffLayout.Spacing(7f, 2f, 1f, density);
+                var grid = new SmokePuffLayout.Grid(0f, 960f, spacing);
+                float total = 0f;
+                for (int cell = grid.First; cell < grid.End; cell++)
+                    total += grid.OpacityAt(cell);
+                Check(total >= previous - 0.01f, "raising puff density lowered the section coverage");
+                previous = total;
+            }
+            var before = new SmokePuffLayout.Grid(3.75f, 400f, 1.3f);
+            var after = new SmokePuffLayout.Grid(125.35f, 400f, 1.3f);
+            Check(before.Step == after.Step && before.End == after.End &&
+                before.OpacityAt(after.First) == after.OpacityAt(after.First),
+                "retiring old smoke shifted the visible grid");
+        }
+
+        private static void CheckFarSmokeLod()
+        {
+            float previous = 0f;
+            foreach (float radiusPixels in new[] { 0.00001f, 0.025f, 0.05f, 0.10f, 0.24f, 0.5f, 0.75f })
+            {
+                float coverage = SmokePuffLayout.ScreenCoverage(radiusPixels);
+                Check(coverage >= 0.8f && coverage > previous, "unresolved smoke lost its minimum contrast");
+                previous = coverage;
+            }
+            Check(previous == 1f && SmokePuffLayout.ScreenCoverage(3f) == 1f &&
+                SmokePuffLayout.ScreenCoverage(0f) == 0f, "resolved or zero-width smoke coverage changed");
+            Check(SmokePuffLayout.FarWeight(1.5f, 0.2f, 11f, 1f) == 1f, "distant side view should use the baked strip");
+            Check(SmokePuffLayout.FarWeight(4.3f, 0.2f, 11f, 1f) == 0f &&
+                SmokePuffLayout.FarWeight(1.5f, 0.86f, 11f, 1f) == 0f &&
+                SmokePuffLayout.FarWeight(1.5f, 0.2f, 11f, 0.8f) == 0f,
+                "close, end-on or sharply curved smoke lost its puff geometry");
+            Check(SmokePuffLayout.FarWeight(0.02f, 1f, 0f, 0.5f) == 1f &&
+                SmokePuffLayout.FarWeight(0.24f, 0.99f, 50f, 0.85f) == 1f,
+                "thin smoke must cover the projected span even end-on or turning");
+            Check(SmokePuffLayout.DrawRadiusFloor(0.01f) >= 2.5f &&
+                SmokePuffLayout.DrawRadiusFloor(3f) == SmokePuffLayout.MinDrawRadiusPixels,
+                "wide-angle smoke footprint or resolved detail changed");
+            // Calibrated against the visible cross-section of the detailed puffs at 3 px.
+            float strip = SmokePuffLayout.StripDrawRadius(3f, 1f, SmokePuffLayout.DrawRadiusFloor(3f), 0.1f);
+            Check(strip >= 5.3f && strip <= 6.5f, "blended strip no longer matches the puff silhouette");
+            float floor = SmokePuffLayout.DrawRadiusFloor(0.05f);
+            float distant = SmokePuffLayout.StripDrawRadius(0.05f, 1f, floor, 0.1f);
+            Check(distant >= floor && distant <= floor * 1.2f, "unresolved smoke exceeded its narrow footprint");
+            float blend = SmokePuffLayout.FarWeight(3.2f, 0.2f, 11f, 1f);
+            Check(blend > 0.4f && blend < 0.6f, "LOD transition must blend");
+            float splitAlpha = SmokePuffLayout.SoftLayerOpacity(0.8f, 0.5f);
+            float transmittance = 1f - 0.55f * splitAlpha;
+            Check(math.abs(transmittance * transmittance - (1f - 0.55f * 0.8f)) < 0.0001f &&
+                SmokePuffLayout.SoftLayerOpacity(0f, 10f) == 0f, "split soft layers changed their optical depth");
+            float thinned = SmokePuffLayout.MeanThinnedPuffAlpha(0.35f, 0f, 0.7f, 25f, 0.5f);
+            Check(math.abs(thinned - SmokePuffLayout.PuffOpacity(0.35f, 2f) * 0.5f) < 0.0001f &&
+                SmokePuffLayout.MeanThinnedPuffAlpha(0.35f, 1f, 0.7f, 100f, 0.5f) == 0.35f,
+                "far smoke did not track compensated puff retention");
+            for (int i = 0; i < 4; i++)
+            {
+                var grid = new SmokePuffLayout.Grid(0.5f * i, 8.5f + i, 0.72f);
+                double sum = 0d;
+                for (int cell = grid.First; cell < grid.End; cell++)
+                    sum += grid.OpacityAt(cell);
+                Check(grid.TotalOpacity == sum, "budget replacement lost the partial grid cells' opacity");
+            }
+            var chord = new float2(16f, 0f);
+            Check(SmokePuffLayout.ChordErrorPixels(new float2(4f, 0.6f), chord, 1f) <= 0.7f &&
+                SmokePuffLayout.ChordErrorPixels(new float2(4f, 0.8f), chord, 1f) > 0.7f &&
+                SmokePuffLayout.ChordErrorPixels(new float2(-1f, 0f), chord, 1f) == 1f &&
+                SmokePuffLayout.ChordErrorPixels(new float2(0f, 1f), float2.zero, 2f) == 2f,
+                "far segment must preserve the projected path");
+        }
+
+        private static void CheckPuffAgeThinning()
+        {
+            const float lifetime = 30f;
+            const float opacity = 0.18f;
+            int survivors = 0, fading = 0;
+            const int sections = 4096;
+            for (uint seed = 0; seed < sections; seed++)
+            {
+                float4 young = SmokePuffLayout.PuffSurvival(seed, 0.2f * lifetime, lifetime, 40f, 0.49f);
+                float4 middle = SmokePuffLayout.PuffSurvival(seed, 0.46f * lifetime, lifetime, 40f, 0.49f);
+                float4 late = SmokePuffLayout.PuffSurvival(seed, 0.93f * lifetime, lifetime, 40f, 0.49f);
+                foreach (float configuredLife in new[] { 0.1f, 6f, lifetime })
+                    foreach (float deadline in new[] { 0.05f, 0.49f, 0.75f, 1f })
+                        Check(math.all(SmokePuffLayout.PuffSurvival(seed, deadline * configuredLife, configuredLife, 40f, deadline) == late),
+                            "non-surviving puffs remained at the configured fade deadline");
+                var min = SmokePuffLayout.PuffSurvival(seed, 0.49f * lifetime, lifetime, 25f, 0.49f);
+                var higher = SmokePuffLayout.PuffSurvival(seed, 0.49f * lifetime, lifetime, 75f, 0.49f);
+                var max = SmokePuffLayout.PuffSurvival(seed, 0.49f * lifetime, lifetime, 100f, 0.49f);
+                Check(math.csum(min) == 1f && math.csum(higher) == 3f && math.csum(max) == 4f &&
+                    math.all(min <= late) && math.all(late <= higher), "retention controls moved or lost survivors");
+                Check(math.all(young == 1f) && math.all(late <= middle) &&
+                    (late.x == 1f || late.z == 1f), "puffs reappeared or distant detail lost its survivors");
+                float count = math.csum(late);
+                Check(count >= 1f && count <= 2f, "late smoke exceeded the sample plan");
+                survivors += (int)count;
+                for (int i = 0; i < 4; i++)
+                {
+                    if (middle[i] > 0f && middle[i] < 1f)
+                        fading++;
+                }
+
+                float exposure = SmokePuffLayout.PuffDensityGain(middle, 1f);
+                float transmission = 1f;
+                for (int i = 0; i < 4; i++)
+                    transmission *= 1f - SmokePuffLayout.PuffOpacity(opacity, middle[i] * exposure);
+                Check(math.abs(transmission - math.pow(1f - opacity, 4f)) < 0.0001f,
+                    "early fade did not preserve accumulated transmission");
+                exposure = SmokePuffLayout.PuffDensityGain(late, 1f);
+                transmission = 1f;
+                for (int i = 0; i < 4; i++)
+                    transmission *= 1f - SmokePuffLayout.PuffOpacity(opacity, late[i] * exposure);
+                Check(math.abs(transmission - math.pow(1f - opacity, 4f)) < 0.0001f,
+                    "survivors did not compensate for the new lifetime ratio");
+            }
+            float retained = survivors / (4f * sections);
+            Check(math.abs(retained - 0.4f) < 0.015f && fading > 100,
+                "puff lifetime selection missed its target or lost its fade ramp");
+        }
+    }
+}
