@@ -11,7 +11,7 @@ $outDir = Join-Path $PSScriptRoot 'bin\smoke'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $output = Join-Path $outDir 'MissileSmokeTests.exe'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$sources = @('SmokeTrailHistory.cs', 'SmokePuffLayout.cs', 'SmokePuffBudget.cs', 'MissileSmokePreset.cs', 'SmokeExhaustHeat.cs') |
+$sources = @('SmokeTrailHistory.cs', 'SmokePuffLayout.cs', 'SmokePuffBudget.cs', 'MissileSmokePreset.cs', 'SmokeExhaustHeat.cs', 'MachDiamondProfile.cs') |
     ForEach-Object { Join-Path $smokeSource $_ }
 & $Csc /nologo /target:exe /optimize+ /langversion:7.3 "/out:$output" "/reference:$mathDll" "/reference:$framework\netstandard.dll" @sources (Join-Path $PSScriptRoot 'MissileSmokeTests.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Smoke test compilation failed.' }

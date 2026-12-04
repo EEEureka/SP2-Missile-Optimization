@@ -3,6 +3,31 @@ using Unity.Mathematics;
 
 namespace SP2MissileSmoke
 {
+    internal readonly struct SmokeAppearance
+    {
+        internal static readonly SmokeAppearance Default = new SmokeAppearance(
+            MissileSmokePreset.FirstStageScale, MissileSmokePreset.ExpansionRate, MissileSmokePreset.LifetimeSeconds);
+
+        internal readonly float FirstStageScale, ExpansionRate, Lifetime;
+
+        internal SmokeAppearance(float firstStageScale, float expansionRate, float lifetime)
+        {
+            FirstStageScale = firstStageScale;
+            ExpansionRate = expansionRate;
+            Lifetime = lifetime;
+        }
+
+        internal bool Matches(SmokeAppearance other) => FirstStageScale == other.FirstStageScale &&
+            ExpansionRate == other.ExpansionRate && Lifetime == other.Lifetime;
+
+        internal void Apply(ref SmokeProfile profile)
+        {
+            profile.FirstStageScale = FirstStageScale;
+            profile.ExpansionRate = ExpansionRate;
+            profile.Lifetime = Lifetime;
+        }
+    }
+
     internal struct SmokeProfile
     {
         internal float Width, EmitterScale, ExpansionRate, Density, Lifetime, SegmentLength;
@@ -80,7 +105,6 @@ namespace SP2MissileSmoke
             {
                 float fromAge = Age;
                 Age += dt;
-                float t = Age / Profile.Lifetime;
                 // The first eddy is already moving when smoke appears. Keep that direction
                 // briefly before blending into the next part of the flow field.
                 const float initialDirectionSeconds = 0.85f;
@@ -96,8 +120,13 @@ namespace SP2MissileSmoke
                     float jetAge = math.min(Age, ExhaustStopAge);
                     Position += ExhaustVelocity * (jetAge * (1f - 0.5f * jetAge / ExhaustStopAge));
                 }
+                RefreshAppearance();
+            }
+
+            internal void RefreshAppearance()
+            {
                 Size = Profile.WidthAt(Age, ExhaustStopAge);
-                Alpha = Profile.Density * (1f - math.smoothstep(0.26f, 1f, t));
+                Alpha = Profile.Density * (1f - math.smoothstep(0.26f, 1f, Age / Profile.Lifetime));
             }
 
             private void AdvanceFlow(float start, float end, float speed, float duration)
@@ -355,6 +384,30 @@ namespace SP2MissileSmoke
             Knot knot = _knots[index];
             knot.Wind = math.all(math.isfinite(wind)) ? wind : float3.zero;
             _knots[index] = knot;
+        }
+
+        internal void ApplyAppearance(SmokeAppearance appearance)
+        {
+            int live = 0;
+            for (int i = 0; i < _knots.Count; i++)
+            {
+                Knot knot = _knots[i];
+                if (knot.Age >= appearance.Lifetime)
+                    continue;
+                appearance.Apply(ref knot.Profile);
+                knot.RefreshAppearance();
+                _knots[live++] = knot;
+            }
+            if (live < _knots.Count)
+                _knots.RemoveRange(live, _knots.Count - live);
+
+            if (HasTip)
+            {
+                Knot tip = Tip;
+                appearance.Apply(ref tip.Profile);
+                tip.RefreshAppearance();
+                Tip = tip;
+            }
         }
 
         internal void Advance(float dt, float turbulence, float windScale)

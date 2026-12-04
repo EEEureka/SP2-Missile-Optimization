@@ -18,7 +18,7 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "导弹优化补丁";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
@@ -94,7 +94,9 @@ namespace SP2MissileOptimization
 
             _harmony.CreateClassProcessor(typeof(MissileSmokeThrust)).Patch();
             _harmony.CreateClassProcessor(typeof(MissileSmokePatch)).Patch();
+            MissileVisualSettings.BindConfig(Config);
             _smokeInstalled = true;
+            _harmony.CreateClassProcessor(typeof(MissileVisualSettingsPatch)).Patch();
             MissileSmokeLayer.Install(_harmony, Logger);
         }
 
@@ -153,6 +155,7 @@ namespace SP2MissileOptimization
             if (_smokeInstalled)
             {
                 _smokeInstalled = false;
+                MissileVisualSettings.Shutdown();
                 MissileSmokeLayer.Shutdown();
                 MissileSmokeTrail.Shutdown();
             }

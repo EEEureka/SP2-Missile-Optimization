@@ -233,6 +233,8 @@ namespace SP2MissileSmoke
             CheckImmediateAmbientMotion();
             CheckAsynchronousNozzleSamples();
             CheckTwoStageExpansion();
+            CheckAppearanceChanges();
+            CheckMachDiamondProfile();
             var sampleTrail = Emit();
             Check(sampleTrail.HasTip && sampleTrail.Sections.Count > 20, "missing distance samples");
             Check(sampleTrail.Tip.Position.x == 900f, "head detached from nozzle");
@@ -286,7 +288,7 @@ namespace SP2MissileSmoke
             var fast = Emit(120, 120);
             Check(math.abs(slow.Sections.Count-fast.Sections.Count) <= 1 &&
                 math.distance(slow.Sections[0].Position,fast.Sections[0].Position) < 0.02f, "frame rate changed path");
-            Console.WriteLine("PASS two-stage expansion, immediate ambient motion, puff LOD and lifetime thinning, nozzle samples, burnout and capacity");
+            Console.WriteLine("PASS two-stage expansion, live appearance, ambient motion, puff LOD, burnout, capacity and Mach diamond profile");
         }
 
         private static void CheckHotExhaust()
@@ -384,6 +386,59 @@ namespace SP2MissileSmoke
             Check(profile.WidthAt(1f, 0f) == profile.NozzleWidth, "disabled backwash must not add jet expansion");
         }
 
+
+        private static void CheckAppearanceChanges()
+        {
+            var trail = Emit(120);
+            int originalCount = trail.Sections.Count;
+            var last = trail.Sections[originalCount - 1];
+            var tip = trail.Tip;
+            trail.ApplyAppearance(new SmokeAppearance(10f, 2.5f, 1f));
+
+            Check(trail.Sections.Count > 0 && trail.Sections.Count < originalCount,
+                "reducing lifetime did not remove only expired smoke");
+            foreach (var knot in trail.Sections)
+            {
+                Check(knot.Age < 1f && knot.Profile.Lifetime == 1f && knot.Profile.FirstStageScale == 10f &&
+                    knot.Profile.ExpansionRate == 2.5f && knot.Size == knot.Profile.WidthAt(knot.Age, knot.ExhaustStopAge),
+                    "live knots kept old appearance settings");
+            }
+            var updatedLast = trail.Sections[trail.Sections.Count - 1];
+            Check(updatedLast.Sequence == last.Sequence && math.all(updatedLast.Position == last.Position) &&
+                math.all(trail.Tip.Position == tip.Position) && trail.Tip.Profile.Lifetime == 1f,
+                "changing the appearance moved or replaced the existing smoke trail");
+            trail.ApplyAppearance(SmokeAppearance.Default);
+            Check(trail.Sections.Count < originalCount, "raising lifetime restored expired smoke");
+        }
+
+        private static void CheckMachDiamondProfile()
+        {
+            for (int layer = 0; layer < 3; layer++)
+            {
+                var inlet = MachDiamondProfile.Sample(0f, layer, out float startRadius);
+                var exit = MachDiamondProfile.Sample(1f, layer, out float endRadius);
+                Check(startRadius > 0f && inlet.w > 0f && endRadius == 0f && exit.w == 0f,
+                    "exhaust must start illuminated and taper to transparency");
+            }
+            for (int cell = 0; cell < 4; cell++)
+            {
+                float wide = (cell + 0.5f - 0.035f) / 4.35f;
+                float tight = (cell + 1f - 0.035f) / 4.35f;
+                var mid = MachDiamondProfile.Sample(wide, 1, out float wideRadius);
+                var peak = MachDiamondProfile.Sample(tight, 1, out float tightRadius);
+                Check(tightRadius < wideRadius && peak.w > mid.w, "a Mach diamond lost its bright constriction");
+            }
+
+            var forward = new float3(0f, 0f, 1f);
+            var preTurn = math.normalize(new float3(-0.10f, 0f, 1f));
+            var bend = MachDiamondProfile.TurnBend(preTurn, forward, 0.016f);
+            Check(bend.x > 0.1f && math.dot(bend, forward) == 0f && math.length(bend) <= 0.4451f,
+                "the visual plume bend has an unexpected direction or magnitude");
+            Check(math.all(MachDiamondProfile.TurnBend(forward, forward, 0.016f) == float3.zero) &&
+                math.all(MachDiamondProfile.TurnBend(-forward, forward, 0.016f) == float3.zero) &&
+                math.all(MachDiamondProfile.TurnBend(preTurn, forward, 0f) == float3.zero),
+                "stationary, paused or discontinuous poses produced a plume bend");
+        }
 
         private static void CheckImmediateAmbientMotion()
         {

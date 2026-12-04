@@ -18,11 +18,17 @@ namespace SP2MissileSmoke
         private MissileScript _missile;
         private ParticleSystem _source;
         private Transform _thrustAxis;
+        private ParticleSystemRenderer _stockFlame;
+        private MachDiamondFlame _machFlame;
         private SmokeTrailHistory _history;
+        private SmokeAppearance _appearance;
         private MissileSmokeMesh _mesh;
         private MissileSmokeWind _wind;
         private Light _nozzleLight;
         private float _diameter, _maxParticleSize, _configuredThrust;
+        private float _flamePhase;
+        private Vector3 _previousForward, _neutralAft, _visualBend;
+        private bool _vectoring, _stockFlameHidden;
         private bool _running, _suppressed, _nativeEmission;
 
         internal static void Begin(MissileScript missile, ParticleSystem smoke, ParticleSystem fire, Transform thrustAxis)
@@ -46,6 +52,12 @@ namespace SP2MissileSmoke
             trail.StopEmission();
             trail._source = smoke;
             trail._thrustAxis = thrustAxis != null ? thrustAxis : missile.transform;
+            trail._stockFlame = fire != null ? fire.GetComponent<ParticleSystemRenderer>() : null;
+            trail._vectoring = modifier.MaxThrustVectoringRate > 0f;
+            trail._previousForward = missile.transform.forward;
+            trail._neutralAft = missile.transform.InverseTransformDirection(-trail._thrustAxis.forward);
+            trail._visualBend = Vector3.zero;
+            trail._flamePhase = Mathf.Repeat(missile.GetInstanceID() * 0.173f, 2f * Mathf.PI);
             trail._diameter = MissileSmokeDiameter.GetDiameter(missile.PartScript);
             trail._configuredThrust = MissileSmokeThrust.ForVisuals(modifier);
             trail._running = true;
@@ -66,6 +78,7 @@ namespace SP2MissileSmoke
                     return;
                 }
                 trail._history = new SmokeTrailHistory((uint)missile.GetInstanceID());
+                trail._appearance = SmokeAppearance.Default;
                 trail._wind = new MissileSmokeWind();
             }
             float maxSize = renderer.maxParticleSize;
@@ -94,6 +107,8 @@ namespace SP2MissileSmoke
 
         private void StopEmission()
         {
+            RestoreFlame();
+            _stockFlame = null;
             MissileNozzleLights.Stop(_nozzleLight);
             _nozzleLight = null;
             RestoreEmission();
@@ -101,6 +116,53 @@ namespace SP2MissileSmoke
             _source = null;
             _thrustAxis = null;
             _history?.Break();
+        }
+
+        private void RestoreFlame()
+        {
+            _machFlame?.Hide();
+            if (_stockFlameHidden && _stockFlame != null)
+                _stockFlame.forceRenderingOff = false;
+            _stockFlameHidden = false;
+        }
+
+        private Vector3 ExhaustDirection(Vector3 aft, float dt)
+        {
+            if (!_vectoring) return aft;
+
+            Transform body = _missile.transform;
+            if (dt > 0f)
+            {
+                Vector3 forward = body.forward;
+                Vector3 bend = MachDiamondProfile.TurnBend(_previousForward, forward, dt);
+                Vector3 localBend = body.InverseTransformDirection(bend);
+                _visualBend = Vector3.Lerp(_visualBend, localBend, 1f - Mathf.Exp(-dt / 0.055f));
+                _previousForward = forward;
+            }
+
+            // Prefer an animated thrust axis when the missile supplies one.
+            if (Vector3.Dot(aft, body.TransformDirection(_neutralAft)) < 0.99996f)
+                return aft;
+            return (aft + body.TransformDirection(_visualBend)).normalized;
+        }
+
+        private void UpdateFlame(Vector3 aft, bool customFlame)
+        {
+            if (!customFlame || _stockFlame == null || !_stockFlame.enabled || !_stockFlame.gameObject.activeInHierarchy ||
+                (!_stockFlameHidden && _stockFlame.forceRenderingOff))
+            {
+                RestoreFlame();
+                return;
+            }
+
+            if (_machFlame == null)
+                _machFlame = MachDiamondFlame.Create(transform, _stockFlame.gameObject.layer);
+            if (_machFlame == null) return;
+
+            Vector3 nozzle = _stockFlame.transform.position;
+            _machFlame.Draw(nozzle, aft, _missile.transform.up, _diameter, Time.time, _flamePhase);
+            _stockFlame.forceRenderingOff = true;
+            _stockFlameHidden = true;
         }
 
         private void LateUpdate()
@@ -115,12 +177,35 @@ namespace SP2MissileSmoke
             }
             float dt = PauseManager.Paused ? 0f : Time.deltaTime;
             bool ticking = dt > 0f && math.isfinite(dt);
+            var visuals = MissileVisualSettings.Instance;
+            bool customFlame = visuals?.CustomFlame ?? true;
+            Vector3 aft = Vector3.back;
+            if (_running)
+            {
+                Transform axis = _thrustAxis != null ? _thrustAxis : _missile.transform;
+                aft = -axis.forward;
+                Vector3 customAft = ExhaustDirection(aft, ticking ? dt : 0f);
+                UpdateFlame(customAft, customFlame);
+                if (_stockFlameHidden)
+                    aft = customAft;
+                if (_nozzleLight != null)
+                {
+                    Transform nozzle = _stockFlame != null ? _stockFlame.transform : _source.transform;
+                    _nozzleLight.transform.position = nozzle.position + aft * Mathf.Clamp(0.5f * _diameter, 0.3f, 1.2f);
+                }
+            }
             if (_history != null)
             {
+                SmokeAppearance appearance = visuals?.Appearance ?? SmokeAppearance.Default;
+                if (!_appearance.Matches(appearance))
+                {
+                    _history.ApplyAppearance(appearance);
+                    _appearance = appearance;
+                }
                 float3 origin = world.FloatingOriginOffset;
                 if (ticking)
                 {
-                    float turbulence = MissileSmokePreset.Turbulence;
+                    float turbulence = visuals?.Turbulence ?? MissileSmokePreset.Turbulence;
                     float wind = MissileSmokePreset.WindInfluence;
                     _wind.Sample(_history, origin, dt, wind);
                     _history.Advance(dt, turbulence, wind);
@@ -135,22 +220,19 @@ namespace SP2MissileSmoke
                             Width = _diameter * MissileSmokePreset.WidthScale,
                             MaxParticleSize = _maxParticleSize,
                             EmitterScale = math.isfinite(scale) ? math.abs(scale) : MissileSmokePreset.DefaultEmitterScale,
-                            ExpansionRate = MissileSmokePreset.ExpansionRate,
-                            FirstStageScale = MissileSmokePreset.FirstStageScale,
                             Density = MissileSmokePreset.Density *
                                 (math.isfinite(opacity) ? math.saturate(opacity) : MissileSmokePreset.DefaultEmitterOpacity),
-                            Lifetime = MissileSmokePreset.LifetimeSeconds,
                             SegmentLength = MissileSmokePreset.SegmentLengthMeters,
                             ExhaustBaseSpeed = MissileSmokePreset.ExhaustBaseSpeed,
                             ExhaustDeceleration = MissileSmokePreset.ExhaustDeceleration,
                             ExhaustThrust = _configuredThrust
                         };
-                        Transform axis = _thrustAxis != null ? _thrustAxis : _missile.transform;
+                        appearance.Apply(ref profile);
                         Vector3 nozzle = _source.transform.position;
                         var body = _missile.PartScript?.Body?.RigidBody;
                         float3? velocity = body != null && !body.isKinematic
                             ? (float3?)body.GetPointVelocity(nozzle) : null;
-                        _history.Record((float3)nozzle + origin, -(float3)axis.forward, dt, profile, turbulence, velocity, wind);
+                        _history.Record((float3)nozzle + origin, aft, dt, profile, turbulence, velocity, wind);
                     }
                 }
                 var cameras = CameraManagerScript.Instance;
@@ -183,6 +265,7 @@ namespace SP2MissileSmoke
                 Destroy(trail.gameObject);
             }
             Trails.Clear();
+            MachDiamondFlame.ReleaseResources();
             MissileSmokeMesh.ReleaseMaterials();
         }
     }
