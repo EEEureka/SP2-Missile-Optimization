@@ -13,7 +13,8 @@ namespace SP2MissileSmoke
     internal sealed class MachDiamondMenu : MonoBehaviour
     {
         private const int WindowId = 918272;
-        private Rect _window = new Rect(24f, 82f, 370f, 296f);
+        private static readonly string[] LengthModes = { "自动倍率", "固定米数" };
+        private Rect _window = new Rect(24f, 82f, 428f, 328f);
         private MachDiamondSettings _settings;
         private RectTransform _blocker;
         private GameObject _canvas;
@@ -103,27 +104,48 @@ namespace SP2MissileSmoke
 
         private void DrawWindow(int id)
         {
-            if (GUI.Button(new Rect(_window.width - 54f, 3f, 49f, 20f), "关闭")) Close();
+            if (GUI.Button(new Rect(_window.width - 54f, 3f, 49f, 20f), "关闭"))
+            {
+                Close();
+                return;
+            }
             bool changed = Slider(34f, "粗细倍率", ref _settings.Width, 0.25f, 3f, 0.01f, "×");
-            changed |= Slider(65f, "长度倍率", ref _settings.Length, 0.25f, 3f, 0.01f, "×");
+            GUI.Label(new Rect(15f, 64f, 88f, 24f), "尾焰长度");
+            bool fixedLength = GUI.Toolbar(new Rect(108f, 65f, 180f, 22f), _settings.UseFixedLength ? 1 : 0, LengthModes) == 1;
+            if (fixedLength != _settings.UseFixedLength)
+            {
+                _settings.UseFixedLength = fixedLength;
+                changed = true;
+            }
+            if (fixedLength)
+            {
+                changed |= Slider(94f, "固定长度", ref _settings.FixedLength, MachDiamondProfile.MinLength,
+                    MachDiamondProfile.MaxLength, 0.05f, " 米", fineControl: true, logarithmic: true);
+            }
+            else
+            {
+                changed |= Slider(94f, "长度倍率", ref _settings.Length, MachDiamondProfile.MinLengthMultiplier,
+                    MachDiamondProfile.MaxLengthMultiplier, 0.01f, "×", fineControl: true, logarithmic: true);
+            }
             float cells = _settings.Cells;
-            if (Slider(96f, "马赫环数", ref cells, 0f, MachDiamondProfile.MaxCells, 1f, "", cells == 0f ? "自动" : null))
+            if (Slider(125f, "马赫环数", ref cells, 0f, MachDiamondProfile.MaxCells, 1f, "",
+                cells == 0f ? "自动" : null, fineControl: true))
             {
                 _settings.Cells = (int)cells;
                 changed = true;
             }
-            changed |= Slider(137f, "色相偏移", ref _settings.Hue, 0f, 360f, 1f, "°");
-            changed |= Slider(168f, "饱和度", ref _settings.Saturation, 0f, 1f, 0.01f, "×");
-            changed |= Slider(199f, "亮度倍率", ref _settings.Brightness, 0.25f, 2.5f, 0.01f, "×");
+            changed |= Slider(167f, "色相偏移", ref _settings.Hue, 0f, 360f, 1f, "°");
+            changed |= Slider(198f, "饱和度", ref _settings.Saturation, 0f, 1f, 0.01f, "×");
+            changed |= Slider(229f, "亮度倍率", ref _settings.Brightness, 0.25f, 2.5f, 0.01f, "×");
 
             Color previous = GUI.color;
             GUI.color = MachDiamondFlame.Tint(new Color(1f, 0.25f, 0.048f), _settings.Hue, _settings.Saturation);
-            GUI.DrawTexture(new Rect(15f, 245f, 34f, 20f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(15f, 275f, 34f, 20f), Texture2D.whiteTexture);
             GUI.color = previous;
-            if (GUI.Button(new Rect(60f, 242f, 55f, 25f), "蓝")) { _settings.Hue = 195f; _settings.Saturation = 1f; changed = true; }
-            if (GUI.Button(new Rect(120f, 242f, 55f, 25f), "紫")) { _settings.Hue = 262f; _settings.Saturation = 1f; changed = true; }
-            if (GUI.Button(new Rect(180f, 242f, 55f, 25f), "白")) { _settings.Hue = 0f; _settings.Saturation = 0f; changed = true; }
-            if (GUI.Button(new Rect(255f, 242f, 99f, 25f), "恢复默认")) { _settings.Reset(); changed = true; }
+            if (GUI.Button(new Rect(60f, 272f, 55f, 25f), "蓝")) { _settings.Hue = 195f; _settings.Saturation = 1f; changed = true; }
+            if (GUI.Button(new Rect(120f, 272f, 55f, 25f), "紫")) { _settings.Hue = 262f; _settings.Saturation = 1f; changed = true; }
+            if (GUI.Button(new Rect(180f, 272f, 55f, 25f), "白")) { _settings.Hue = 0f; _settings.Saturation = 0f; changed = true; }
+            if (GUI.Button(new Rect(255f, 272f, 99f, 25f), "恢复默认")) { _settings.Reset(); changed = true; }
             if (changed)
             {
                 _dirty = true;
@@ -133,11 +155,20 @@ namespace SP2MissileSmoke
             GUI.DragWindow(new Rect(0f, 0f, _window.width - 57f, 24f));
         }
 
-        private static bool Slider(float y, string label, ref float value, float min, float max, float step, string unit, string display = null)
+        private static bool Slider(float y, string label, ref float value, float min, float max, float step,
+            string unit, string display = null, bool fineControl = false, bool logarithmic = false)
         {
             GUI.Label(new Rect(15f, y, 88f, 24f), label);
-            GUI.Label(new Rect(300f, y, 60f, 24f), display ?? $"{value:0.##}{unit}");
-            float raw = GUI.HorizontalSlider(new Rect(108f, y + 6f, 181f, 18f), value, min, max);
+            GUI.Label(new Rect(300f, y, 67f, 24f), display ?? $"{value:0.##}{unit}");
+            float position = logarithmic ? Mathf.Log(value) : value;
+            float raw = GUI.HorizontalSlider(new Rect(108f, y + 6f, 181f, 18f), position,
+                logarithmic ? Mathf.Log(min) : min, logarithmic ? Mathf.Log(max) : max);
+            raw = raw == position ? value : logarithmic ? Mathf.Exp(raw) : raw;
+            if (fineControl)
+            {
+                if (GUI.Button(new Rect(365f, y, 20f, 22f), "−")) raw = value - step;
+                if (GUI.Button(new Rect(389f, y, 20f, 22f), "+")) raw = value + step;
+            }
             if (raw == value) return false;
             float next = Mathf.Clamp(Mathf.Round(raw / step) * step, min, max);
             if (next == value) return false;

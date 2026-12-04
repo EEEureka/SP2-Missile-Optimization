@@ -18,7 +18,7 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "导弹优化补丁";
-        public const string PluginVersion = "1.2.1";
+        public const string PluginVersion = "1.3.0";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 

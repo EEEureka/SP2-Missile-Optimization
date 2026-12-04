@@ -9,7 +9,7 @@ namespace SP2MissileSmoke
     {
         private static Material _material;
         private static Texture2D _radialMask;
-        private const int Layers = 3, Sides = 12, Stride = Sides + 1;
+        private const int Layers = 3, Sides = 10, Stride = Sides + 1;
         private static readonly FlameMesh[] Meshes = new FlameMesh[MachDiamondProfile.MaxCells + 1];
         private static float _hue, _saturation = 1f;
         private static bool _shaderUnavailable;
@@ -64,7 +64,7 @@ namespace SP2MissileSmoke
                 _renderedCells = cells;
             }
 
-            float pulse = 1f + 0.037f * Mathf.Sin(43f * time + phase) + 0.022f * Mathf.Sin(71f * time + phase * 2f);
+            float pulse = 1f + 0.019f * Mathf.Sin(26f * time + phase) + 0.011f * Mathf.Sin(53f * time + phase * 2f);
             Transform flame = _renderer.transform;
             var camera = CameraManagerScript.Instance?.MainCamera;
             if (camera != null)
@@ -74,9 +74,10 @@ namespace SP2MissileSmoke
                 if (facingUp.sqrMagnitude > 0.0025f) up = facingUp;
             }
             flame.SetPositionAndRotation(nozzle, Quaternion.LookRotation(aft, up));
-            float width = diameter * (settings?.Width ?? 1f);
-            float length = Mathf.Clamp(diameter * shape.x * (settings?.Length ?? 1f), 0.15f, 32f);
-            flame.localScale = new Vector3(width, width, length * pulse);
+            float width = diameter * (settings?.Width ?? 1f) * pulse;
+            float? fixedLength = settings != null && settings.UseFixedLength ? settings.FixedLength : (float?)null;
+            float length = MachDiamondProfile.ResolveLength(diameter, shape.x, settings?.Length ?? 1f, fixedLength);
+            flame.localScale = new Vector3(width, width, length);
             _renderer.enabled = true;
         }
 
@@ -170,7 +171,7 @@ namespace SP2MissileSmoke
 
             internal FlameMesh(int cells)
             {
-                int steps = 24 + cells * 12;
+                int steps = MachDiamondProfile.MeshSteps(cells);
                 var vertices = new Vector3[Layers * (steps + 1) * Stride];
                 var uv = new Vector2[vertices.Length];
                 var indices = new int[Layers * steps * Sides * 6];

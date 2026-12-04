@@ -4,9 +4,9 @@ namespace SP2MissileSmoke
 {
     internal static class MachDiamondProfile
     {
-        internal const int MaxCells = 8;
-        internal const float CellOverrun = 0.18f;
-        internal const float CellStart = 0.02f;
+        internal const int MaxCells = 24;
+        internal const float MinLength = 0.15f, MaxLength = 120f;
+        internal const float MinLengthMultiplier = 0.1f, MaxLengthMultiplier = 10f;
         internal const float MaterialBrightness = 1.65f;
 
         // SP2 visual tuning. The pressure ratio is read from the game atmosphere.
@@ -27,31 +27,51 @@ namespace SP2MissileSmoke
             return (int)math.clamp(math.round(target), 1f, MaxCells);
         }
 
+        internal static float ResolveLength(float diameter, float lengthPerDiameter, float multiplier, float? fixedLength) =>
+            math.clamp(fixedLength ?? (diameter * lengthPerDiameter * multiplier), MinLength, MaxLength);
+
+        internal static int MeshSteps(int cells) => 24 + cells * 10;
+
+        internal static float CellCoordinate(float distance, int cells)
+        {
+            // Reserve a short transition at the nozzle and a clear taper after the final cell.
+            float interval = 1f / (cells + 1f);
+            float start = 0.32f * interval;
+            float end = 1f - 0.60f * interval;
+            float progress = math.saturate((distance - start) / (end - start));
+            return cells * progress * (1.24f - 0.24f * progress);
+        }
+
         internal static float4 Sample(float distance, int layer, int cells, out float radius)
         {
-            float envelope = 1f - math.smoothstep(0.79f, 1f, distance);
-            float cell = math.frac((cells + CellOverrun) * distance + CellStart);
-            float diamond = 1f - math.abs(2f * cell - 1f);
-            float hotSpot = math.pow(diamond, 3.3f);
-            float nozzleGlow = 0.24f * (1f - math.smoothstep(0f, 0.052f, distance));
-            float width = math.lerp(0.97f, 0.69f, distance) * envelope;
-            float glow = math.lerp(1f, 0.22f, distance) * envelope;
+            float envelope = 1f - math.smoothstep(0.76f, 1f, distance);
+            float cell = math.frac(CellCoordinate(distance, cells));
+            float wave = math.sin(math.PI * cell);
+            float rounded = wave * wave;
+            float hotSpot = math.pow(rounded, 1.65f);
+            float inlet = 1f - math.smoothstep(0f, 0.42f / (cells + 1f), distance);
+            float cool = math.smoothstep(0.12f, 1f, distance);
+            float width = (0.86f + 0.24f * math.smoothstep(0f, 0.4f, distance)) * math.sqrt(envelope);
+            float glow = math.lerp(1f, 0.34f, cool);
 
             if (layer == 0)
             {
-                radius = 0.56f * width * math.lerp(0.84f, 1f, diamond);
-                return new float4(1f, 0.23f, 0.055f, glow * (0.065f + 0.045f * diamond + 0.45f * nozzleGlow));
+                radius = 0.56f * width * math.lerp(0.92f, 1f, rounded);
+                return new float4(1f, math.lerp(0.36f, 0.20f, cool), math.lerp(0.14f, 0.055f, cool),
+                    envelope * glow * (0.095f + 0.026f * rounded + 0.097f * inlet));
             }
             if (layer == 1)
             {
-                radius = 0.37f * width * math.lerp(0.37f, 1f, diamond);
-                return new float4(1f, 0.43f + 0.43f * hotSpot, 0.13f + 0.55f * hotSpot,
-                    glow * (0.060f + 0.42f * hotSpot + 0.55f * nozzleGlow));
+                radius = 0.36f * width * math.lerp(0.47f, 1f, rounded);
+                return new float4(1f, 0.43f + 0.34f * hotSpot - 0.09f * cool,
+                    0.17f + 0.42f * hotSpot - 0.09f * cool,
+                    math.sqrt(envelope) * glow * (0.086f + 0.36f * hotSpot + 0.2f * inlet));
             }
 
-            radius = 0.18f * width * math.lerp(0.49f, 1f, diamond);
-            return new float4(1f, 0.72f + 0.28f * hotSpot, 0.46f + 0.50f * hotSpot,
-                glow * (0.055f + 0.67f * hotSpot + nozzleGlow));
+            radius = 0.18f * width * math.lerp(0.54f, 1f, rounded);
+            return new float4(1f, 0.77f + 0.20f * hotSpot - 0.12f * cool,
+                0.51f + 0.42f * hotSpot - 0.22f * cool,
+                math.sqrt(envelope) * glow * (0.076f + 0.58f * hotSpot + 0.36f * inlet));
         }
 
         // The shell turns about its axis to face the camera. Its projected rim is

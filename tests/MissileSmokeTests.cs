@@ -440,19 +440,48 @@ namespace SP2MissileSmoke
                 "the reference visual preset changed");
             Check(stronger.x > standard.x && stronger.y > standard.y && thinAir.x > standard.x && thinAir.y < standard.y &&
                 jet.x < standard.x && jet.y < standard.y, "thrust, air pressure or engine style is missing from the plume");
-            Check(MachDiamondProfile.ResolveCells(-1f) == 1 && MachDiamondProfile.ResolveCells(20f) == MachDiamondProfile.MaxCells &&
+            Check(MachDiamondProfile.ResolveCells(-1f) == 1 && MachDiamondProfile.ResolveCells(30f) == MachDiamondProfile.MaxCells &&
                 MachDiamondProfile.ResolveCells(4.52f, 4) == 4 && MachDiamondProfile.ResolveCells(4.70f, 4) == 5,
                 "the automatic ring count exceeds its limits or flickers around the threshold");
             Check(math.all(MachDiamondProfile.Shape(float.NaN, float.NaN, false) == standard),
                 "invalid game samples must return the standard plume");
             for (int cells = 1; cells <= MachDiamondProfile.MaxCells; cells++)
             {
-                float wide = CellPosition(cells, cells - 0.5f);
-                float tight = CellPosition(cells, cells);
-                MachDiamondProfile.Sample(wide, 1, cells, out float wideRadius);
-                MachDiamondProfile.Sample(tight, 1, cells, out float tightRadius);
-                Check(wideRadius > tightRadius, "the selected mesh count lost its final constriction");
+                for (int cell = 0; cell < cells; cell++)
+                {
+                    float wide = CellPosition(cells, cell + 0.5f);
+                    float tight = CellPosition(cells, cell + 1f);
+                    var peak = MachDiamondProfile.Sample(wide, 1, cells, out float wideRadius);
+                    var neck = MachDiamondProfile.Sample(tight, 1, cells, out float tightRadius);
+                    Check(wideRadius > tightRadius && peak.w > 2f * neck.w,
+                        "the selected count lost a visible cell before the tail fade");
+                }
+                Check(math.abs(MachDiamondProfile.CellCoordinate(0f, cells)) < 0.00001f &&
+                    math.abs(MachDiamondProfile.CellCoordinate(1f, cells) - cells) < 0.00001f,
+                    "the plume extends the pattern past the selected count");
+                int steps = MachDiamondProfile.MeshSteps(cells);
+                int visiblePeaks = 0;
+                var core = new float[steps + 1];
+                for (int i = 0; i <= steps; i++)
+                    core[i] = MachDiamondProfile.Sample((float)i / steps, 2, cells, out _).w;
+                for (int i = 1; i < steps; i++)
+                {
+                    float coordinate = MachDiamondProfile.CellCoordinate((float)i / steps, cells);
+                    if (coordinate > 0f && coordinate < cells && core[i] >= core[i - 1] && core[i] > core[i + 1])
+                        visiblePeaks++;
+                }
+                Check(visiblePeaks == cells, "the rendered mesh sampling dropped or added a ring");
             }
+
+            Check(MachDiamondProfile.ResolveLength(0.25f, 16f, 1f, null) == 4f &&
+                MachDiamondProfile.ResolveLength(0.25f, 16f, 3f, null) == 12f &&
+                MachDiamondProfile.ResolveLength(0.25f, 16f, 3f, 8f) == 8f &&
+                MachDiamondProfile.ResolveLength(1f, 32f, 8f, 8f) == 8f,
+                "fixed length depended on the automatic plume scale");
+            float firstSpacing = CellPosition(4, 1.5f) - CellPosition(4, 0.5f);
+            float lastSpacing = CellPosition(4, 3.5f) - CellPosition(4, 2.5f);
+            Check(lastSpacing > firstSpacing && lastSpacing < 1.7f * firstSpacing,
+                "the cell spacing lost its gradual downstream transition");
 
             var forward = new float3(0f, 0f, 1f);
             var preTurn = math.normalize(new float3(-0.10f, 0f, 1f));
@@ -465,8 +494,17 @@ namespace SP2MissileSmoke
                 "stationary, paused or discontinuous poses produced a plume bend");
         }
 
-        private static float CellPosition(int cells, float phase) =>
-            (phase - MachDiamondProfile.CellStart) / (cells + MachDiamondProfile.CellOverrun);
+        private static float CellPosition(int cells, float phase)
+        {
+            float low = 0f, high = 1f;
+            for (int i = 0; i < 24; i++)
+            {
+                float mid = (low + high) * 0.5f;
+                if (MachDiamondProfile.CellCoordinate(mid, cells) < phase) low = mid;
+                else high = mid;
+            }
+            return high;
+        }
 
         private static void CheckImmediateAmbientMotion()
         {
