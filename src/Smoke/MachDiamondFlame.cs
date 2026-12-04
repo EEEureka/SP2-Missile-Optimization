@@ -1,3 +1,4 @@
+using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -6,12 +7,20 @@ namespace SP2MissileSmoke
     internal sealed class MachDiamondFlame
     {
         private static Material _material;
-        private static Mesh _mesh;
+        private const int Layers = 3, Sides = 12, Stride = Sides + 1;
+        private static readonly FlameMesh[] Meshes = new FlameMesh[MachDiamondProfile.MaxCells + 1];
+        private static float _hue, _saturation = 1f;
         private static bool _shaderUnavailable;
 
         private readonly MeshRenderer _renderer;
+        private readonly MeshFilter _filter;
+        private int _autoCells, _renderedCells;
 
-        private MachDiamondFlame(MeshRenderer renderer) { _renderer = renderer; }
+        private MachDiamondFlame(MeshRenderer renderer, MeshFilter filter)
+        {
+            _renderer = renderer;
+            _filter = filter;
+        }
 
         internal static MachDiamondFlame Create(Transform owner, int layer)
         {
@@ -26,39 +35,81 @@ namespace SP2MissileSmoke
                     return null;
                 }
                 _material = CreateMaterial(shader);
-                _mesh = CreateMesh();
+                UpdateStyle();
             }
 
             var flame = new GameObject("Mach diamond exhaust") { layer = layer };
             flame.transform.SetParent(owner, false);
-            flame.AddComponent<MeshFilter>().sharedMesh = _mesh;
+            MeshFilter filter = flame.AddComponent<MeshFilter>();
             MeshRenderer renderer = flame.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = _material;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
             renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
             renderer.enabled = false;
-            return new MachDiamondFlame(renderer);
+            return new MachDiamondFlame(renderer, filter);
         }
 
-        internal void Draw(Vector3 nozzle, Vector3 aft, Vector3 up, float diameter, float time, float phase)
+        internal void Draw(Vector3 nozzle, Vector3 aft, Vector3 up, float diameter, float2 shape, float time, float phase)
         {
+            var settings = MachDiamondSettings.Instance;
+            _autoCells = MachDiamondProfile.ResolveCells(shape.y, _autoCells);
+            int cells = settings != null && settings.Cells > 0 ? settings.Cells : _autoCells;
+            if (_renderedCells != cells)
+            {
+                if (Meshes[cells] == null) Meshes[cells] = new FlameMesh(cells);
+                _filter.sharedMesh = Meshes[cells].Mesh;
+                _renderedCells = cells;
+            }
+
             float pulse = 1f + 0.037f * Mathf.Sin(43f * time + phase) + 0.022f * Mathf.Sin(71f * time + phase * 2f);
             Transform flame = _renderer.transform;
             flame.SetPositionAndRotation(nozzle, Quaternion.LookRotation(aft, up));
-            flame.localScale = new Vector3(diameter, diameter, Mathf.Clamp(diameter * 16f, 0.8f, 18f) * pulse);
+            float width = diameter * (settings?.Width ?? 1f);
+            float length = Mathf.Clamp(diameter * shape.x * (settings?.Length ?? 1f), 0.15f, 32f);
+            flame.localScale = new Vector3(width, width, length * pulse);
             _renderer.enabled = true;
         }
 
-        internal void Hide() => _renderer.enabled = false;
+        internal void Hide()
+        {
+            if (_renderer != null) _renderer.enabled = false;
+        }
 
         internal static void ReleaseResources()
         {
-            Object.Destroy(_mesh);
+            for (int i = 0; i < Meshes.Length; i++)
+            {
+                if (Meshes[i] != null) Object.Destroy(Meshes[i].Mesh);
+                Meshes[i] = null;
+            }
             Object.Destroy(_material);
-            _mesh = null;
             _material = null;
+            _hue = 0f;
+            _saturation = 1f;
             _shaderUnavailable = false;
+        }
+
+        internal static void UpdateStyle()
+        {
+            var settings = MachDiamondSettings.Instance;
+            if (_material == null || settings == null) return;
+
+            float brightness = 2.4f * settings.Brightness;
+            _material.SetColor("_BaseColor", new Color(brightness, brightness, brightness, 1f));
+            if (_hue == settings.Hue && _saturation == settings.Saturation) return;
+            _hue = settings.Hue;
+            _saturation = settings.Saturation;
+            foreach (var mesh in Meshes) mesh?.RefreshColors();
+        }
+
+        internal static Color Tint(Color color, float hue, float saturation)
+        {
+            if (hue == 0f && saturation == 1f) return color;
+            Color.RGBToHSV(color, out float h, out float s, out float v);
+            Color tint = Color.HSVToRGB(Mathf.Repeat(h + hue / 360f, 1f), s * saturation, v);
+            tint.a = color.a;
+            return tint;
         }
 
         private static Material CreateMaterial(Shader shader)
@@ -82,45 +133,61 @@ namespace SP2MissileSmoke
             return material;
         }
 
-        private static Mesh CreateMesh()
+        private sealed class FlameMesh
         {
-            const int layers = 3, sides = 12, steps = 72, stride = sides + 1;
-            var vertices = new Vector3[layers * (steps + 1) * stride];
-            var colors = new Color[vertices.Length];
-            var uv = new Vector2[vertices.Length];
-            var indices = new int[layers * steps * sides * 6];
-            int index = 0;
+            internal Mesh Mesh { get; }
+            private readonly Color[] _baseColors, _colors;
 
-            for (int layer = 0; layer < layers; layer++)
-            for (int step = 0; step <= steps; step++)
+            internal FlameMesh(int cells)
             {
-                float z = (float)step / steps;
-                var tint = MachDiamondProfile.Sample(z, layer, out float radius);
-                for (int side = 0; side <= sides; side++)
+                int steps = 24 + cells * 12;
+                var vertices = new Vector3[Layers * (steps + 1) * Stride];
+                var uv = new Vector2[vertices.Length];
+                var indices = new int[Layers * steps * Sides * 6];
+                _baseColors = new Color[Layers * (steps + 1)];
+                _colors = new Color[vertices.Length];
+                int index = 0;
+
+                for (int layer = 0; layer < Layers; layer++)
+                for (int step = 0; step <= steps; step++)
                 {
-                    int current = (layer * (steps + 1) + step) * stride + side;
-                    float angle = (side % sides) * (2f * Mathf.PI / sides);
-                    vertices[current] = new Vector3(radius * Mathf.Cos(angle), radius * Mathf.Sin(angle), z);
-                    colors[current] = new Color(tint.x, tint.y, tint.z, tint.w);
-                    uv[current] = new Vector2((float)side / sides, z);
-                    if (step == steps || side == sides) continue;
-                    indices[index++] = current;
-                    indices[index++] = current + 1;
-                    indices[index++] = current + stride;
-                    indices[index++] = current + 1;
-                    indices[index++] = current + stride + 1;
-                    indices[index++] = current + stride;
+                    float z = (float)step / steps;
+                    int ring = layer * (steps + 1) + step;
+                    var tint = MachDiamondProfile.Sample(z, layer, cells, out float radius);
+                    _baseColors[ring] = new Color(tint.x, tint.y, tint.z, tint.w);
+                    for (int side = 0; side <= Sides; side++)
+                    {
+                        int current = ring * Stride + side;
+                        float angle = (side % Sides) * (2f * Mathf.PI / Sides);
+                        vertices[current] = new Vector3(radius * Mathf.Cos(angle), radius * Mathf.Sin(angle), z);
+                        uv[current] = new Vector2((float)side / Sides, z);
+                        if (step == steps || side == Sides) continue;
+                        indices[index++] = current;
+                        indices[index++] = current + 1;
+                        indices[index++] = current + Stride;
+                        indices[index++] = current + 1;
+                        indices[index++] = current + Stride + 1;
+                        indices[index++] = current + Stride;
+                    }
                 }
+
+                Mesh = new Mesh { name = $"Mach diamond exhaust ({cells})" };
+                Mesh.vertices = vertices;
+                Mesh.uv = uv;
+                Mesh.SetIndices(indices, MeshTopology.Triangles, 0);
+                Mesh.RecalculateNormals();
+                RefreshColors();
             }
 
-            var mesh = new Mesh { name = "Mach diamond exhaust" };
-            mesh.vertices = vertices;
-            mesh.colors = colors;
-            mesh.uv = uv;
-            mesh.SetIndices(indices, MeshTopology.Triangles, 0);
-            mesh.RecalculateNormals();
-            mesh.UploadMeshData(true);
-            return mesh;
+            internal void RefreshColors()
+            {
+                for (int ring = 0; ring < _baseColors.Length; ring++)
+                {
+                    Color tint = Tint(_baseColors[ring], _hue, _saturation);
+                    for (int side = 0; side < Stride; side++) _colors[ring * Stride + side] = tint;
+                }
+                Mesh.SetColors(_colors);
+            }
         }
     }
 }

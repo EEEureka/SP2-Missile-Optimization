@@ -3,6 +3,7 @@ using Assets.Scripts;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
 using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.Cameras;
+using Assets.Scripts.Flight.Simulation;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -28,7 +29,7 @@ namespace SP2MissileSmoke
         private float _diameter, _maxParticleSize, _configuredThrust;
         private float _flamePhase;
         private Vector3 _previousForward, _neutralAft, _visualBend;
-        private bool _vectoring, _stockFlameHidden;
+        private bool _vectoring, _jet, _stockFlameHidden;
         private bool _running, _suppressed, _nativeEmission;
 
         internal static void Begin(MissileScript missile, ParticleSystem smoke, ParticleSystem fire, Transform thrustAxis)
@@ -54,6 +55,7 @@ namespace SP2MissileSmoke
             trail._thrustAxis = thrustAxis != null ? thrustAxis : missile.transform;
             trail._stockFlame = fire != null ? fire.GetComponent<ParticleSystemRenderer>() : null;
             trail._vectoring = modifier.MaxThrustVectoringRate > 0f;
+            trail._jet = missile.PartScript?.Part?.GetModifier<ProceduralMissileData>()?.EngineData?.Type == MissileEngineType.Jet;
             trail._previousForward = missile.transform.forward;
             trail._neutralAft = missile.transform.InverseTransformDirection(-trail._thrustAxis.forward);
             trail._visualBend = Vector3.zero;
@@ -146,7 +148,7 @@ namespace SP2MissileSmoke
             return (aft + body.TransformDirection(_visualBend)).normalized;
         }
 
-        private void UpdateFlame(Vector3 aft, bool customFlame)
+        private void UpdateFlame(Vector3 aft, bool customFlame, GameWorld world)
         {
             if (!customFlame || _stockFlame == null || !_stockFlame.enabled || !_stockFlame.gameObject.activeInHierarchy ||
                 (!_stockFlameHidden && _stockFlame.forceRenderingOff))
@@ -160,7 +162,10 @@ namespace SP2MissileSmoke
             if (_machFlame == null) return;
 
             Vector3 nozzle = _stockFlame.transform.position;
-            _machFlame.Draw(nozzle, aft, _missile.transform.up, _diameter, Time.time, _flamePhase);
+            float seaLevel = world.FloatingOriginSeaLevel ?? -world.FloatingOriginOffset.y;
+            float pressureRatio = Atmosphere.SampleAltitude(nozzle.y - seaLevel).AirDensityRatio;
+            float2 shape = MachDiamondProfile.Shape(_configuredThrust, pressureRatio, _jet);
+            _machFlame.Draw(nozzle, aft, _missile.transform.up, _diameter, shape, Time.time, _flamePhase);
             _stockFlame.forceRenderingOff = true;
             _stockFlameHidden = true;
         }
@@ -185,7 +190,7 @@ namespace SP2MissileSmoke
                 Transform axis = _thrustAxis != null ? _thrustAxis : _missile.transform;
                 aft = -axis.forward;
                 Vector3 customAft = ExhaustDirection(aft, ticking ? dt : 0f);
-                UpdateFlame(customAft, customFlame);
+                UpdateFlame(customAft, customFlame, world);
                 if (_stockFlameHidden)
                     aft = customAft;
                 if (_nozzleLight != null)

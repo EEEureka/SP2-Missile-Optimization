@@ -4,10 +4,30 @@ namespace SP2MissileSmoke
 {
     internal static class MachDiamondProfile
     {
-        internal static float4 Sample(float distance, int layer, out float radius)
+        internal const int MaxCells = 8;
+
+        // SP2 visual tuning. The pressure ratio is read from the game atmosphere.
+        internal static float2 Shape(float gameThrust, float ambientPressureRatio, bool jet)
+        {
+            float thrust = math.isfinite(gameThrust) ? math.max(0f, gameThrust) : SmokeExhaustHeat.ReferenceThrust;
+            float power = thrust / (thrust + SmokeExhaustHeat.ReferenceThrust);
+            float pressure = math.isfinite(ambientPressureRatio) ? math.saturate(ambientPressureRatio) : 1f;
+            float thinAir = 1f - pressure;
+            float metersPerDiameter = 16f * math.lerp(0.72f, 1.28f, power) * (1f + 0.5f * thinAir);
+            float cells = 2.5f + 3.5f * power + 1.5f * thinAir - 3f * thinAir * thinAir;
+            return jet ? new float2(0.68f * metersPerDiameter, cells - 1f) : new float2(metersPerDiameter, cells);
+        }
+
+        internal static int ResolveCells(float target, int previous = 0)
+        {
+            if (previous > 0 && math.abs(target - previous) < 0.65f) return previous;
+            return (int)math.clamp(math.round(target), 1f, MaxCells);
+        }
+
+        internal static float4 Sample(float distance, int layer, int cells, out float radius)
         {
             float envelope = 1f - math.smoothstep(0.86f, 1f, distance);
-            float cell = 1f - math.abs(2f * math.frac(4.35f * distance + 0.035f) - 1f);
+            float cell = 1f - math.abs(2f * math.frac((cells + 0.35f) * distance + 0.035f) - 1f);
             float compression = math.pow(1f - cell, 4f);
             float diameter = math.lerp(0.94f, 0.62f, distance) * envelope;
             float coreStrength = math.lerp(1f, 0.24f, distance) * envelope;

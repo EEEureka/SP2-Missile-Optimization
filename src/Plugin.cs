@@ -18,7 +18,7 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "导弹优化补丁";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.2.0";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
@@ -27,6 +27,7 @@ namespace SP2MissileOptimization
         private Harmony _harmony;
         private ConfigEntry<KeyboardShortcut> _guidanceShortcut;
         private WeaponRadarTargetLifecycle _radarTargets;
+        private MachDiamondMenu _machDiamondMenu;
         private bool _smokeInstalled;
 
         private void Awake()
@@ -97,6 +98,10 @@ namespace SP2MissileOptimization
             MissileVisualSettings.BindConfig(Config);
             _smokeInstalled = true;
             _harmony.CreateClassProcessor(typeof(MissileVisualSettingsPatch)).Patch();
+            MachDiamondSettings.BindConfig(Config);
+            _harmony.CreateClassProcessor(typeof(MachDiamondMenuInputPatch)).Patch();
+            _machDiamondMenu = gameObject.AddComponent<MachDiamondMenu>();
+            _machDiamondMenu.Initialize(MachDiamondSettings.Instance);
             MissileSmokeLayer.Install(_harmony, Logger);
         }
 
@@ -155,6 +160,13 @@ namespace SP2MissileOptimization
             if (_smokeInstalled)
             {
                 _smokeInstalled = false;
+                if (_machDiamondMenu != null)
+                {
+                    _machDiamondMenu.Close();
+                    Destroy(_machDiamondMenu);
+                    _machDiamondMenu = null;
+                }
+                MachDiamondSettings.Shutdown();
                 MissileVisualSettings.Shutdown();
                 MissileSmokeLayer.Shutdown();
                 MissileSmokeTrail.Shutdown();

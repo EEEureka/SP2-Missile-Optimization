@@ -20,6 +20,14 @@ SimplePlanes 2 的独立 BepInEx 插件。当前版本使用游戏 0.7.10.102 �
 
 新版尾焰跟随喷口。游戏有动画喷口角度时直接使用该角度，当前版本的矢量导弹用弹体转向估算尾焰的视觉偏转。
 
+## 马赫环独立菜单
+
+按 **F7** 打开或关闭。粗细、长度、色相、饱和度、亮度和手动环数即时生效。环数设为 **自动** 时按游戏数据变化。设置会自动保存，快捷键可在配置的 `Input` 下修改 `MachDiamondMenu`。
+
+尾焰粗细以弹径为基准。自动长度随游戏额定推力和高空低气压适度增加，环距随之拉开。高推力会增加可见环数，极低气压下则减少清晰的环。喷气发动机使用更短的尾焰和更少的环。倍率在自动外观上叠加，手动环数只替换环数。
+
+这些曲线服务于游戏画面。环境趋势参考 NASA 对大气压力和喷流冲击结构的说明。 [NASA 大气参数](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/air-properties-definitions/) · [NASA 喷流流场图](https://fun3d.larc.nasa.gov/papers/aiaa-2014-0232.pdf#page=13)
+
 ## 构建与安装
 
 需要 Windows 版 SimplePlanes 2、已安装的 BepInEx 5 Mono 和支持 C# 7.3 的 Roslyn `csc.exe`。在 PowerShell 中运行以下命令，将两个路径替换为本机路径。

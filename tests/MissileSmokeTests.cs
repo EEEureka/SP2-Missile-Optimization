@@ -415,8 +415,8 @@ namespace SP2MissileSmoke
         {
             for (int layer = 0; layer < 3; layer++)
             {
-                var inlet = MachDiamondProfile.Sample(0f, layer, out float startRadius);
-                var exit = MachDiamondProfile.Sample(1f, layer, out float endRadius);
+                var inlet = MachDiamondProfile.Sample(0f, layer, 4, out float startRadius);
+                var exit = MachDiamondProfile.Sample(1f, layer, 4, out float endRadius);
                 Check(startRadius > 0f && inlet.w > 0f && endRadius == 0f && exit.w == 0f,
                     "exhaust must start illuminated and taper to transparency");
             }
@@ -424,9 +424,31 @@ namespace SP2MissileSmoke
             {
                 float wide = (cell + 0.5f - 0.035f) / 4.35f;
                 float tight = (cell + 1f - 0.035f) / 4.35f;
-                var mid = MachDiamondProfile.Sample(wide, 1, out float wideRadius);
-                var peak = MachDiamondProfile.Sample(tight, 1, out float tightRadius);
+                var mid = MachDiamondProfile.Sample(wide, 1, 4, out float wideRadius);
+                var peak = MachDiamondProfile.Sample(tight, 1, 4, out float tightRadius);
                 Check(tightRadius < wideRadius && peak.w > mid.w, "a Mach diamond lost its bright constriction");
+            }
+
+            float2 standard = MachDiamondProfile.Shape(20000f, 1f, false);
+            float2 stronger = MachDiamondProfile.Shape(120000f, 1f, false);
+            float2 thinAir = MachDiamondProfile.Shape(20000f, 0.02f, false);
+            float2 jet = MachDiamondProfile.Shape(20000f, 1f, true);
+            Check(standard.x == 16f && MachDiamondProfile.ResolveCells(standard.y) == 4,
+                "the reference visual preset changed");
+            Check(stronger.x > standard.x && stronger.y > standard.y && thinAir.x > standard.x && thinAir.y < standard.y &&
+                jet.x < standard.x && jet.y < standard.y, "thrust, air pressure or engine style is missing from the plume");
+            Check(MachDiamondProfile.ResolveCells(-1f) == 1 && MachDiamondProfile.ResolveCells(20f) == MachDiamondProfile.MaxCells &&
+                MachDiamondProfile.ResolveCells(4.52f, 4) == 4 && MachDiamondProfile.ResolveCells(4.70f, 4) == 5,
+                "the automatic ring count exceeds its limits or flickers around the threshold");
+            Check(math.all(MachDiamondProfile.Shape(float.NaN, float.NaN, false) == standard),
+                "invalid game samples must return the standard plume");
+            for (int cells = 1; cells <= MachDiamondProfile.MaxCells; cells++)
+            {
+                float wide = (cells - 0.535f) / (cells + 0.35f);
+                float tight = (cells - 0.035f) / (cells + 0.35f);
+                MachDiamondProfile.Sample(wide, 1, cells, out float wideRadius);
+                MachDiamondProfile.Sample(tight, 1, cells, out float tightRadius);
+                Check(wideRadius > tightRadius, "the selected mesh count lost its final constriction");
             }
 
             var forward = new float3(0f, 0f, 1f);
