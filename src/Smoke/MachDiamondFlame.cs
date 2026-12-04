@@ -1,3 +1,4 @@
+using Assets.Scripts.Flight.Cameras;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -7,6 +8,7 @@ namespace SP2MissileSmoke
     internal sealed class MachDiamondFlame
     {
         private static Material _material;
+        private static Texture2D _radialMask;
         private const int Layers = 3, Sides = 12, Stride = Sides + 1;
         private static readonly FlameMesh[] Meshes = new FlameMesh[MachDiamondProfile.MaxCells + 1];
         private static float _hue, _saturation = 1f;
@@ -64,6 +66,13 @@ namespace SP2MissileSmoke
 
             float pulse = 1f + 0.037f * Mathf.Sin(43f * time + phase) + 0.022f * Mathf.Sin(71f * time + phase * 2f);
             Transform flame = _renderer.transform;
+            var camera = CameraManagerScript.Instance?.MainCamera;
+            if (camera != null)
+            {
+                Vector3 cameraRay = camera.orthographic ? -camera.transform.forward : camera.transform.position - nozzle;
+                Vector3 facingUp = Vector3.Cross(aft, cameraRay.normalized);
+                if (facingUp.sqrMagnitude > 0.0025f) up = facingUp;
+            }
             flame.SetPositionAndRotation(nozzle, Quaternion.LookRotation(aft, up));
             float width = diameter * (settings?.Width ?? 1f);
             float length = Mathf.Clamp(diameter * shape.x * (settings?.Length ?? 1f), 0.15f, 32f);
@@ -84,7 +93,9 @@ namespace SP2MissileSmoke
                 Meshes[i] = null;
             }
             Object.Destroy(_material);
+            Object.Destroy(_radialMask);
             _material = null;
+            _radialMask = null;
             _hue = 0f;
             _saturation = 1f;
             _shaderUnavailable = false;
@@ -95,7 +106,7 @@ namespace SP2MissileSmoke
             var settings = MachDiamondSettings.Instance;
             if (_material == null || settings == null) return;
 
-            float brightness = 2.4f * settings.Brightness;
+            float brightness = MachDiamondProfile.MaterialBrightness * settings.Brightness;
             _material.SetColor("_BaseColor", new Color(brightness, brightness, brightness, 1f));
             if (_hue == settings.Hue && _saturation == settings.Saturation) return;
             _hue = settings.Hue;
@@ -117,13 +128,15 @@ namespace SP2MissileSmoke
             var material = new Material(shader) {
                 name = "Mach diamond glow", renderQueue = (int)RenderQueue.Transparent + 5
             };
-            material.SetTexture("_BaseMap", Texture2D.whiteTexture);
-            material.SetColor("_BaseColor", new Color(2.4f, 2.4f, 2.4f, 1f));
+            _radialMask = CreateRadialMask();
+            material.SetTexture("_BaseMap", _radialMask);
+            float brightness = MachDiamondProfile.MaterialBrightness;
+            material.SetColor("_BaseColor", new Color(brightness, brightness, brightness, 1f));
             material.SetFloat("_Surface", 1f);
             material.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
-            material.SetFloat("_DstBlend", (float)BlendMode.One);
-            material.SetFloat("_SrcBlendAlpha", (float)BlendMode.Zero);
-            material.SetFloat("_DstBlendAlpha", (float)BlendMode.One);
+            material.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_SrcBlendAlpha", (float)BlendMode.One);
+            material.SetFloat("_DstBlendAlpha", (float)BlendMode.OneMinusSrcAlpha);
             material.SetFloat("_ZWrite", 0f);
             material.SetFloat("_Cull", (float)CullMode.Back);
             material.SetOverrideTag("RenderType", "Transparent");
@@ -131,6 +144,23 @@ namespace SP2MissileSmoke
             material.SetShaderPassEnabled("DepthOnly", false);
             material.SetShaderPassEnabled("DepthNormalsOnly", false);
             return material;
+        }
+
+        private static Texture2D CreateRadialMask()
+        {
+            const int width = 128;
+            var mask = new Texture2D(width, 1, TextureFormat.RGBA32, false, true) {
+                name = "Mach diamond radial falloff", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear
+            };
+            var pixels = new Color32[width];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                float opacity = MachDiamondProfile.RadialOpacity((i + 0.5f) / width);
+                pixels[i] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(opacity * 255f));
+            }
+            mask.SetPixels32(pixels);
+            mask.Apply(false, true);
+            return mask;
         }
 
         private sealed class FlameMesh
