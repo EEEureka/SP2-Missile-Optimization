@@ -153,7 +153,8 @@ namespace SP2MissileSmoke
                 float pixels = orthographic ? projection : projection / math.max(0.1f, math.dot(center - eye, forward));
                 float radiusPixels = radius * pixels;
                 float minRadius = SmokePuffLayout.DrawRadiusFloor(radiusPixels) / pixels;
-                float padding = math.max(2f * minRadius, SmokePuffLayout.StripDrawRadius(radius, pixels, minRadius, 1f));
+                float padding = math.max(2f * minRadius, SmokePuffLayout.StripDrawRadius(radius, pixels, minRadius, 1f) *
+                    SmokePuffLayout.StripMaterialWidth(radiusPixels, 0f));
                 float3 extents = 0.5f * math.abs(delta) + padding;
                 if (!GeometryUtility.TestPlanesAABB(Frustum, new Bounds((Vector3)center, (Vector3)(2f * extents))))
                     continue;
@@ -432,16 +433,18 @@ namespace SP2MissileSmoke
             float minRadius = SmokePuffLayout.DrawRadiusFloor(radius * pixels) / pixels;
             float feather = math.max(minRadius, math.max(0.17f * length, radius * 0.82f));
             float halfWidth = 0.5f * length + feather;
-            float stripRadius = SmokePuffLayout.StripDrawRadius(radius, pixels, minRadius, age);
-            float alpha = sourceAlpha * (0.93f - 0.34f * age) * math.min(1f, 1.5f * _puffDensity);
             float radiusPixels = radius * pixels;
+            float matchedRadius = SmokePuffLayout.StripDrawRadius(radius, pixels, minRadius, age);
+            float stripRadius = matchedRadius * SmokePuffLayout.StripMaterialWidth(radiusPixels, age);
+            float alpha = sourceAlpha * (0.93f - 0.34f * age) * math.min(1f, 1.5f * _puffDensity);
             if (radiusPixels > 0.4f)
             {
                 float puffRadius = math.max(minRadius, radius * SmokePuffLayout.PuffRadiusFraction(age));
                 // Integrated opacity follows puff area and the number of samples the strip replaces.
                 // Resolved puffs leave visible gaps between their centres.
                 float coverage = math.lerp(1.07f, 0.80f, math.smoothstep(1.5f, 4.2f, radiusPixels));
-                float exposure = representedPuffs * 1.44f * coverage * puffRadius * puffRadius / (halfWidth * stripRadius);
+                // Fit the opacity to the detailed puffs before sizing the feathered material.
+                float exposure = representedPuffs * 1.44f * coverage * puffRadius * puffRadius / (halfWidth * matchedRadius);
                 float puffAlpha = sourceAlpha * SmokePuffLayout.PuffAlphaScale(age) * math.min(1.5f, 1f / _puffDensity);
                 float detail = math.smoothstep(1.3f, 4f, radiusPixels);
                 puffAlpha = SmokePuffLayout.MeanThinnedPuffAlpha(puffAlpha, detail, seconds / lifetime, _retention, _fadeDeadline);
@@ -450,6 +453,7 @@ namespace SP2MissileSmoke
             }
             if (weight < 1f)
                 alpha = SmokePuffLayout.SoftLayerOpacity(alpha, weight);
+            alpha *= SmokePuffLayout.StripMaterialOpacity(radiusPixels, age);
             if (alpha <= 1f / 255f)
                 return;
             AddBillboard(new Billboard {

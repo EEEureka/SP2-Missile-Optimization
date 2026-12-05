@@ -87,6 +87,20 @@ namespace SP2MissileSmoke
             return math.lerp(1.12f * minRadius, matched, resolved);
         }
 
+        internal static float StripMaterialWidth(float radiusPixels, float age)
+        {
+            float small = math.lerp(0.96f, 1f, math.smoothstep(2.2f, 4.2f, radiusPixels));
+            float broad = math.smoothstep(3.2f, 7.6f, radiusPixels);
+            // The very young and old puffs have broader visible shoulders than
+            // the intermediate frames after overlap, lighting and texture fade.
+            float young = 1f - math.smoothstep(0.012f, 0.115f, age);
+            float old = math.smoothstep(0.33f, 0.98f, age);
+            return small * (1f + broad * (0.09f + 0.265f * young + 0.205f * old));
+        }
+
+        internal static float StripMaterialOpacity(float radiusPixels, float age) =>
+            1f - math.smoothstep(3.4f, 8f, radiusPixels) * math.lerp(0.19f, 0.065f, age);
+
         internal static float FarWeight(float radiusPixels, float endOn, float lengthPixels, float tangentDot)
         {
             float sideView = (1f - math.smoothstep(2.2f, 4.2f, radiusPixels))

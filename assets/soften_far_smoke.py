@@ -51,7 +51,10 @@ def soften_tile(sprite, age):
         t = max(0, min(1, (edge - 1) / 4))
         padding = t * t * (3 - 2 * t)
         rgb = [round((255 * ch[i] + 8 * color) / (density + 8)) for ch, color in zip(weighted, fallback)]
-        pixels.append((*[min(255, value) for value in rgb], min(255, round(density * gain * padding))))
+        opacity = min(1, density * gain / 255)
+        # Lift the feathered shoulders more than the already dense centre.
+        opacity *= 1 + 0.27 * (1 - opacity) ** 1.45
+        pixels.append((*[min(255, value) for value in rgb], min(255, round(255 * opacity * padding))))
 
     result = Image.new("RGBA", sprite.size)
     result.putdata(pixels)

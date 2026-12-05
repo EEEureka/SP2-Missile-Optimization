@@ -229,6 +229,7 @@ namespace SP2MissileSmoke
             CheckPlumeWidth();
             CheckFreeDrift();
             CheckExhaustMotion();
+            CheckVectorNozzleSmoke();
             CheckThrustLinkedExhaust();
             CheckImmediateAmbientMotion();
             CheckAsynchronousNozzleSamples();
@@ -288,7 +289,7 @@ namespace SP2MissileSmoke
             var fast = Emit(120, 120);
             Check(math.abs(slow.Sections.Count-fast.Sections.Count) <= 1 &&
                 math.distance(slow.Sections[0].Position,fast.Sections[0].Position) < 0.02f, "frame rate changed path");
-            Console.WriteLine("PASS two-stage expansion, live appearance, ambient motion, puff LOD, burnout, capacity and Mach diamond profile");
+            Console.WriteLine("PASS smoke expansion, vector nozzle emission, ambient motion, strip LOD, burnout, capacity and Mach diamond profile");
         }
 
         private static void CheckHotExhaust()
@@ -530,6 +531,30 @@ namespace SP2MissileSmoke
                 math.distance(smoke.Position, previous) > 0.02f, "smoke must continue in the ambient flow after the jet stops");
         }
 
+        private static void CheckVectorNozzleSmoke()
+        {
+            var profile = Profile();
+            profile.ExhaustBaseSpeed = 100f;
+            profile.ExhaustDeceleration = 400f;
+            profile.AlignExhaustToNozzle = true;
+            var trail = new SmokeTrailHistory(93);
+            var velocity = new float3(300f, 55f, 0f);
+            var turned = math.normalize(new float3(-1f, 0f, 0.45f));
+            const float dt = 1f / 60f;
+            trail.Record(float3.zero, Aft, dt, profile, 0f, velocity);
+            trail.Record(new float3(5f, 0f, 0f), Aft, dt, profile, 0f, velocity);
+            var previous = trail.Sections[0];
+            trail.Record(new float3(5f, 0f, 0f), turned, dt, profile, 0f, velocity);
+            Check(math.distance(math.normalize(trail.Tip.ExhaustVelocity), turned) < 0.0001f,
+                "a deflected nozzle was ignored while the translational pose repeated");
+            Check(math.distance(trail.Sections[0].ExhaustVelocity, previous.ExhaustVelocity) < 0.0001f,
+                "changing the nozzle direction rotated a previously emitted parcel");
+            var newSmoke = trail.Tip;
+            newSmoke.Advance(0.08f, 0f, 0f);
+            Check(math.distance(math.normalize(newSmoke.Position - newSmoke.Origin), turned) < 0.0001f,
+                "new smoke did not move in the vector nozzle direction before ambient drift");
+        }
+
         private static void CheckThrustLinkedExhaust()
         {
             const float dt = 0.01f;
@@ -650,6 +675,14 @@ namespace SP2MissileSmoke
             Check(distant >= floor && distant <= floor * 1.2f, "unresolved smoke exceeded its narrow footprint");
             float blend = SmokePuffLayout.FarWeight(3.2f, 0.2f, 11f, 1f);
             Check(blend > 0.4f && blend < 0.6f, "LOD transition must blend");
+            Check(SmokePuffLayout.StripMaterialWidth(2.2f, 0f) == 0.96f &&
+                SmokePuffLayout.StripMaterialWidth(14f, 0f) > 1.28f &&
+                SmokePuffLayout.StripMaterialWidth(14f, 0.2f) < SmokePuffLayout.StripMaterialWidth(14f, 1f) &&
+                SmokePuffLayout.StripMaterialWidth(80f, 0f) == SmokePuffLayout.StripMaterialWidth(14f, 0f),
+                "the material should spread wide strips without inflating unresolved trails");
+            Check(SmokePuffLayout.StripMaterialOpacity(2.2f, 0f) == 1f &&
+                SmokePuffLayout.StripMaterialOpacity(14f, 0f) < SmokePuffLayout.StripMaterialOpacity(14f, 1f),
+                "the width correction must also reduce peak opacity in young, wide strips");
             float splitAlpha = SmokePuffLayout.SoftLayerOpacity(0.8f, 0.5f);
             float transmittance = 1f - 0.55f * splitAlpha;
             Check(math.abs(transmittance * transmittance - (1f - 0.55f * 0.8f)) < 0.0001f &&

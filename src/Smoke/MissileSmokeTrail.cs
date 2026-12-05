@@ -27,7 +27,7 @@ namespace SP2MissileSmoke
         private MissileSmokeWind _wind;
         private Light _nozzleLight;
         private float _diameter, _maxParticleSize, _configuredThrust;
-        private float _flamePhase;
+        private float _flamePhase, _unchangedHeadingTime;
         private Vector3 _previousForward, _neutralAft, _visualBend;
         private bool _vectoring, _jet, _stockFlameHidden;
         private bool _running, _suppressed, _nativeEmission;
@@ -54,11 +54,13 @@ namespace SP2MissileSmoke
             trail._source = smoke;
             trail._thrustAxis = thrustAxis != null ? thrustAxis : missile.transform;
             trail._stockFlame = fire != null ? fire.GetComponent<ParticleSystemRenderer>() : null;
-            trail._vectoring = modifier.MaxThrustVectoringRate > 0f;
-            trail._jet = missile.PartScript?.Part?.GetModifier<ProceduralMissileData>()?.EngineData?.Type == MissileEngineType.Jet;
+            var engine = missile.PartScript?.Part?.GetModifier<ProceduralMissileData>()?.EngineData;
+            trail._vectoring = modifier.MaxThrustVectoringRate > 0f || engine?.IsThrustVectoring == true;
+            trail._jet = engine?.Type == MissileEngineType.Jet;
             trail._previousForward = missile.transform.forward;
             trail._neutralAft = missile.transform.InverseTransformDirection(-trail._thrustAxis.forward);
             trail._visualBend = Vector3.zero;
+            trail._unchangedHeadingTime = 0f;
             trail._flamePhase = Mathf.Repeat(missile.GetInstanceID() * 0.173f, 2f * Mathf.PI);
             trail._diameter = MissileSmokeDiameter.GetDiameter(missile.PartScript);
             trail._configuredThrust = MissileSmokeThrust.ForVisuals(modifier);
@@ -136,10 +138,21 @@ namespace SP2MissileSmoke
             if (dt > 0f)
             {
                 Vector3 forward = body.forward;
-                Vector3 bend = MachDiamondProfile.TurnBend(_previousForward, forward, dt);
-                Vector3 localBend = body.InverseTransformDirection(bend);
-                _visualBend = Vector3.Lerp(_visualBend, localBend, 1f - Mathf.Exp(-dt / 0.055f));
-                _previousForward = forward;
+                // Render frames can repeat the last physics pose. Keep the last bend through a brief repeat.
+                if ((forward - _previousForward).sqrMagnitude > 0.00000001f)
+                {
+                    float interval = dt + (_unchangedHeadingTime <= 0.055f ? _unchangedHeadingTime : 0f);
+                    Vector3 bend = MachDiamondProfile.TurnBend(_previousForward, forward, interval);
+                    _visualBend = Vector3.Lerp(_visualBend, body.InverseTransformDirection(bend), 1f - Mathf.Exp(-dt / 0.055f));
+                    _previousForward = forward;
+                    _unchangedHeadingTime = 0f;
+                }
+                else
+                {
+                    _unchangedHeadingTime += dt;
+                    if (_unchangedHeadingTime > 0.055f)
+                        _visualBend *= Mathf.Exp(-dt / 0.055f);
+                }
             }
 
             // Prefer an animated thrust axis when the missile supplies one.
@@ -188,11 +201,8 @@ namespace SP2MissileSmoke
             if (_running)
             {
                 Transform axis = _thrustAxis != null ? _thrustAxis : _missile.transform;
-                aft = -axis.forward;
-                Vector3 customAft = ExhaustDirection(aft, ticking ? dt : 0f);
-                UpdateFlame(customAft, customFlame, world);
-                if (_stockFlameHidden)
-                    aft = customAft;
+                aft = ExhaustDirection(-axis.forward, ticking ? dt : 0f);
+                UpdateFlame(aft, customFlame, world);
                 if (_nozzleLight != null)
                 {
                     Transform nozzle = _stockFlame != null ? _stockFlame.transform : _source.transform;
@@ -230,7 +240,8 @@ namespace SP2MissileSmoke
                             SegmentLength = MissileSmokePreset.SegmentLengthMeters,
                             ExhaustBaseSpeed = MissileSmokePreset.ExhaustBaseSpeed,
                             ExhaustDeceleration = MissileSmokePreset.ExhaustDeceleration,
-                            ExhaustThrust = _configuredThrust
+                            ExhaustThrust = _configuredThrust,
+                            AlignExhaustToNozzle = _vectoring
                         };
                         appearance.Apply(ref profile);
                         Vector3 nozzle = _source.transform.position;

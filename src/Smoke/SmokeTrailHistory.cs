@@ -33,6 +33,7 @@ namespace SP2MissileSmoke
         internal float Width, EmitterScale, ExpansionRate, Density, Lifetime, SegmentLength;
         internal float FirstStageScale, MaxParticleSize;
         internal float ExhaustBaseSpeed, ExhaustDeceleration, ExhaustThrust;
+        internal bool AlignExhaustToNozzle;
 
         internal bool HasExhaustMotion => ExhaustBaseSpeed > 0f && ExhaustDeceleration > 0f;
 
@@ -201,9 +202,11 @@ namespace SP2MissileSmoke
             bool velocityKnown = pointVelocity.HasValue && math.all(math.isfinite(pointVelocity.Value));
             float3 nativeVelocity = pointVelocity.GetValueOrDefault();
             float3 referenceVelocity = velocityKnown ? nativeVelocity : _lastNozzleVelocity;
+            bool nozzleTurned = _recording && profile.AlignExhaustToNozzle &&
+                math.dot(_lastExhaustDirection, exhaustDirection) < 0.9994f;
             // Physics and render updates need not arrive together. While a moving nozzle's
             // pose repeats, retain the interval for the next distinct pose.
-            if (_recording && hasExhaust && length <= 0.002f && math.lengthsq(referenceVelocity) > 1f &&
+            if (_recording && hasExhaust && !nozzleTurned && length <= 0.002f && math.lengthsq(referenceVelocity) > 1f &&
                 _heldSeconds + dt <= 0.12f)
             {
                 _heldSeconds += dt;
@@ -224,7 +227,7 @@ namespace SP2MissileSmoke
                 _lastNozzleVelocity = velocityKnown ? nativeVelocity : float3.zero;
                 _untilKnot = 0f;
                 _recording = true;
-                float3 jet = InitialExhaustVelocity(_lastNozzleVelocity, exhaustDirection, exhaustSpeed);
+                float3 jet = InitialExhaustVelocity(_lastNozzleVelocity, exhaustDirection, exhaustSpeed, profile.AlignExhaustToNozzle);
                 Tip = MakeKnot(nozzle, _lastTangent, 0f, profile, jet);
                 HasTip = true;
                 return;
@@ -253,7 +256,7 @@ namespace SP2MissileSmoke
             float spacing = math.max(1f, profile.Width * 1.4f);
             float interval = math.max(spacing / sampleSpeed, profile.Lifetime / (Capacity * 0.8f));
             float spanDistance = math.max(length, hasExhaust ? math.min(exhaustSpeed, 10f) * dt : 0f);
-            if (math.dot(tangent, _lastTangent) < 0.985f)
+            if (nozzleTurned || math.dot(tangent, _lastTangent) < 0.985f)
                 _untilKnot = 0f;
             _untilKnot = math.min(_untilKnot, interval);
             // Discard samples that would already have expired after a long frame.
@@ -266,14 +269,14 @@ namespace SP2MissileSmoke
                 float fraction = step / dt;
                 float3 direction = math.normalizesafe(math.lerp(_lastExhaustDirection, exhaustDirection, fraction), exhaustDirection);
                 float3 velocity = math.lerp(_lastNozzleVelocity, emitterVelocity, fraction);
-                float3 jet = InitialExhaustVelocity(velocity, direction, exhaustSpeed);
+                float3 jet = InitialExhaustVelocity(velocity, direction, exhaustSpeed, profile.AlignExhaustToNozzle);
                 Knot knot = MakeKnot(math.lerp(_lastNozzle, nozzle, fraction), tangent, spanDistance * fraction,
                     profile, jet);
                 knot.Advance(dt - step, turbulence, windScale);
                 Append(knot);
             }
             _untilKnot = step - dt;
-            float3 tipJet = InitialExhaustVelocity(emitterVelocity, exhaustDirection, exhaustSpeed);
+            float3 tipJet = InitialExhaustVelocity(emitterVelocity, exhaustDirection, exhaustSpeed, profile.AlignExhaustToNozzle);
             Tip = MakeKnot(nozzle, tangent, spanDistance, profile, tipJet);
             HasTip = true;
             _distance += spanDistance;
@@ -284,7 +287,7 @@ namespace SP2MissileSmoke
             _lastNozzleVelocity = emitterVelocity;
         }
 
-        private static float3 InitialExhaustVelocity(float3 velocity, float3 aft, float rearwardSpeed)
+        private static float3 InitialExhaustVelocity(float3 velocity, float3 aft, float rearwardSpeed, bool alignToNozzle)
         {
             if (rearwardSpeed <= 0f)
                 return float3.zero;
@@ -292,8 +295,10 @@ namespace SP2MissileSmoke
             // The plume moves in world space. Forward carry can cancel the visual jet,
             // so keep only aft carry along the nozzle and a portion of its sideways motion.
             float axialSpeed = math.dot(velocity, aft);
-            float3 lateral = velocity - aft * axialSpeed;
             float jetSpeed = rearwardSpeed + math.max(0f, axialSpeed);
+            if (alignToNozzle)
+                return aft * jetSpeed;
+            float3 lateral = velocity - aft * axialSpeed;
             float lateralLimit = 0.5f * jetSpeed;
             lateral *= math.min(1f, lateralLimit / math.max(math.length(lateral), 0.00001f));
             return aft * jetSpeed + lateral;
