@@ -51,11 +51,11 @@ namespace SP2MissileOptimization
             check(!MissileProximityMath.TryClosestPass(Vector3.forward, Vector3.forward, 1, 10, out closest),
                 "stationary segment cannot produce a swept hit");
 
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.Native;
+            Plugin.GuidanceInstalled = false;
             var native = new Pass();
             check(!native.Sample(new Vector3(0, 0, 20)) && !native.Sample(new Vector3(0, 0, -25.8f)),
                 "native selector retains original high-speed crossing behavior");
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+            Plugin.GuidanceInstalled = true;
             var swept = new Pass();
             check(!swept.Sample(new Vector3(3, 0, 20)) && swept.Sample(new Vector3(3, 0, -25.8f)),
                 "real Harmony postfix detects a 3m near miss inside the original 10m fuze");
@@ -83,7 +83,7 @@ namespace SP2MissileOptimization
                 "original successful native hits retain original explosion position");
 
             foreach (string guard in new[] { "gap", "target", "teleport", "unguided", "remote", "dead", "unfired", "unlocked", "detonated", "native" }) {
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+                Plugin.GuidanceInstalled = true;
                 var f = new Pass();
                 f.Sample(new Vector3(0, 0, guard == "teleport" ? 1000 : 20));
                 switch (guard) {
@@ -94,18 +94,18 @@ namespace SP2MissileOptimization
                     case "unfired": f.Missile.Fired = false; break;
                     case "unlocked": f.Missile.IsLocked = false; break;
                     case "detonated": f.Missile.Detonated = true; break;
-                    case "native": Plugin.MissileGuidance.Value = MissileGuidanceMode.Native; break;
+                    case "native": Plugin.GuidanceInstalled = false; break;
                 }
                 check(!f.Sample(new Vector3(0, 0, -25.8f), guard == "gap" ? 0.1f : 0.02f),
                     "swept trigger rejects invalid history/unsupported state: " + guard);
             }
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+            Plugin.GuidanceInstalled = true;
             var mode = new Pass(); mode.Sample(new Vector3(0, 0, 20)); mode.Sample(new Vector3(0, 0, -25.8f));
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.Native;
+            Plugin.GuidanceInstalled = false;
             mode.Missile.OnExplode();
             check((mode.Missile.TargetExplosionPosition - mode.Body.position).magnitude < 0.001f,
-                "native mode cannot use an earlier pending PN explosion position");
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+                "inactive patch cannot use an earlier pending PN explosion position");
+            Plugin.GuidanceInstalled = true;
 
             TestMissileInterceptDispatch(check);
 
@@ -172,14 +172,14 @@ namespace SP2MissileOptimization
                 bool hit = f.Sample(new Vector3(lateral, 0, variant == "inner" ? 2 : -22.4f));
                 check(hit == (variant != "wide"), "Mach 8 fuze result: " + variant);
                 if (variant == "changedTarget") f.Missile.CurrentTarget.Target = new Target();
-                if (variant == "disabledMode") Plugin.MissileGuidance.Value = MissileGuidanceMode.Native;
+                if (variant == "disabledMode") Plugin.GuidanceInstalled = false;
                 if (variant == "nested")
                     net.OnImmediate = () => net.CreateExplosion(new Assets.Scripts.Flight.CreateExplosionInfo());
                 if (hit) f.Missile.OnExplode();
                 bool immediate = variant == "crossing" || variant == "inner" || variant == "nested";
                 check(net.Immediate == (immediate ? 1 : 0) && net.Queued == (hit && (!immediate || variant == "nested") ? 1 : 0),
                     "only eligible solo missile hits dispatch once immediately: " + variant);
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+                Plugin.GuidanceInstalled = true;
                 lobby.IsInLobby = false;
             }
         }

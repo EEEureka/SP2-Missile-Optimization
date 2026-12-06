@@ -23,7 +23,7 @@ namespace SP2MissileOptimization
         {
             var harmony = new Harmony("local.sp2.pn-gravity-probe");
             harmony.PatchAll(Assembly.GetExecutingAssembly());
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+            Plugin.GuidanceInstalled = true;
             foreach (bool lag in new[] { false, true })
                 foreach (float mass in new[] { 0.394f, 2f })
                     foreach (float targetHeight in new[] { 0f, 20f, 100f })

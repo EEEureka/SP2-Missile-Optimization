@@ -19,6 +19,7 @@ namespace SP2MissileSmoke
         private MissileScript _missile;
         private ParticleSystem _source;
         private Transform _thrustAxis;
+        private Transform _visualNozzle;
         private ParticleSystemRenderer _stockFlame;
         private MachDiamondFlame _machFlame;
         private SmokeTrailHistory _history;
@@ -26,9 +27,12 @@ namespace SP2MissileSmoke
         private MissileSmokeMesh _mesh;
         private MissileSmokeWind _wind;
         private Light _nozzleLight;
-        private float _diameter, _maxParticleSize, _configuredThrust;
+        private float _diameter, _nozzleDiameter, _maxParticleSize, _configuredThrust;
         private float _flamePhase, _unchangedHeadingTime;
         private Vector3 _previousForward, _neutralAft, _visualBend;
+        private Quaternion _neutralNozzleRotation;
+        private NozzleVisualTransition _nozzleTransition;
+        private bool _animatedThrustAxis, _animatedVisualNozzle;
         private bool _vectoring, _jet, _stockFlameHidden;
         private bool _running, _suppressed, _nativeEmission;
 
@@ -53,22 +57,27 @@ namespace SP2MissileSmoke
             trail.StopEmission();
             trail._source = smoke;
             trail._thrustAxis = thrustAxis != null ? thrustAxis : missile.transform;
+            trail._visualNozzle = fire != null ? fire.transform : smoke.transform;
             trail._stockFlame = fire != null ? fire.GetComponent<ParticleSystemRenderer>() : null;
             var engine = missile.PartScript?.Part?.GetModifier<ProceduralMissileData>()?.EngineData;
             trail._vectoring = modifier.MaxThrustVectoringRate > 0f || engine?.IsThrustVectoring == true;
             trail._jet = engine?.Type == MissileEngineType.Jet;
             trail._previousForward = missile.transform.forward;
             trail._neutralAft = missile.transform.InverseTransformDirection(-trail._thrustAxis.forward);
+            trail._nozzleTransition.Reset(trail._neutralAft);
+            trail._neutralNozzleRotation = Quaternion.Inverse(missile.transform.rotation) * trail._visualNozzle.rotation;
+            trail._animatedThrustAxis = false;
+            trail._animatedVisualNozzle = false;
             trail._visualBend = Vector3.zero;
             trail._unchangedHeadingTime = 0f;
             trail._flamePhase = Mathf.Repeat(missile.GetInstanceID() * 0.173f, 2f * Mathf.PI);
             trail._diameter = MissileSmokeDiameter.GetDiameter(missile.PartScript);
+            trail._nozzleDiameter = MissileSmokeDiameter.GetNozzleDiameter(fire, trail._diameter);
             trail._configuredThrust = MissileSmokeThrust.ForVisuals(modifier);
             trail._running = true;
             if (trail._configuredThrust > 0f)
             {
-                Transform nozzle = fire != null ? fire.transform : smoke.transform;
-                trail._nozzleLight = MissileNozzleLights.Start(nozzle, trail._thrustAxis.forward, trail._diameter);
+                trail._nozzleLight = MissileNozzleLights.Start(trail._visualNozzle, trail._thrustAxis.forward, trail._diameter);
             }
             var renderer = smoke.GetComponent<ParticleSystemRenderer>();
             if (renderer == null)
@@ -119,6 +128,7 @@ namespace SP2MissileSmoke
             _running = false;
             _source = null;
             _thrustAxis = null;
+            _visualNozzle = null;
             _history?.Break();
         }
 
@@ -135,33 +145,59 @@ namespace SP2MissileSmoke
             if (!_vectoring) return aft;
 
             Transform body = _missile.transform;
+            Vector3 requested = RequestedLocalExhaustDirection(body, body.InverseTransformDirection(aft), dt,
+                out NozzleVisualSource source);
+            return body.TransformDirection((Vector3)_nozzleTransition.Sample(requested, source, dt));
+        }
+
+        private Vector3 RequestedLocalExhaustDirection(Transform body, Vector3 localAft, float dt,
+            out NozzleVisualSource source)
+        {
+            _animatedThrustAxis |= MachDiamondProfile.NativeNozzleMoved(_neutralAft, localAft);
+            if (_animatedThrustAxis)
+            {
+                source = NozzleVisualSource.NativeThrust;
+                return localAft;
+            }
+            if (_visualNozzle != null)
+            {
+                Quaternion rotation = Quaternion.Inverse(body.rotation) * _visualNozzle.rotation;
+                Vector3 localVisualAft = (rotation * Quaternion.Inverse(_neutralNozzleRotation)) * _neutralAft;
+                // Observe changes in the nozzle itself, not the rotation of the whole missile.
+                _animatedVisualNozzle |= MachDiamondProfile.NativeNozzleMoved(_neutralAft, localVisualAft);
+                if (_animatedVisualNozzle)
+                {
+                    source = NozzleVisualSource.NativeNozzle;
+                    return localVisualAft.normalized;
+                }
+            }
+
             if (dt > 0f)
             {
                 Vector3 forward = body.forward;
                 // Render frames can repeat the last physics pose. Keep the last bend through a brief repeat.
                 if ((forward - _previousForward).sqrMagnitude > 0.00000001f)
                 {
-                    float interval = dt + (_unchangedHeadingTime <= 0.055f ? _unchangedHeadingTime : 0f);
+                    float interval = dt + (_unchangedHeadingTime <= MachDiamondProfile.BendPoseHoldSeconds ? _unchangedHeadingTime : 0f);
                     Vector3 bend = MachDiamondProfile.TurnBend(_previousForward, forward, interval);
-                    _visualBend = Vector3.Lerp(_visualBend, body.InverseTransformDirection(bend), 1f - Mathf.Exp(-dt / 0.055f));
+                    _visualBend = Vector3.Lerp(_visualBend, body.InverseTransformDirection(bend),
+                        SmokeProfile.OneMinusExp(interval / MachDiamondProfile.BendResponseSeconds));
                     _previousForward = forward;
                     _unchangedHeadingTime = 0f;
                 }
                 else
                 {
                     _unchangedHeadingTime += dt;
-                    if (_unchangedHeadingTime > 0.055f)
-                        _visualBend *= Mathf.Exp(-dt / 0.055f);
+                    if (_unchangedHeadingTime > MachDiamondProfile.BendPoseHoldSeconds)
+                        _visualBend *= Mathf.Exp(-dt / MachDiamondProfile.BendResponseSeconds);
                 }
             }
 
-            // Prefer an animated thrust axis when the missile supplies one.
-            if (Vector3.Dot(aft, body.TransformDirection(_neutralAft)) < 0.99996f)
-                return aft;
-            return (aft + body.TransformDirection(_visualBend)).normalized;
+            source = NozzleVisualSource.BodyEstimate;
+            return (localAft + _visualBend).normalized;
         }
 
-        private void UpdateFlame(Vector3 aft, bool customFlame, GameWorld world)
+        private void UpdateFlame(Vector3 nozzle, Vector3 aft, bool customFlame, GameWorld world)
         {
             if (!customFlame || _stockFlame == null || !_stockFlame.enabled || !_stockFlame.gameObject.activeInHierarchy ||
                 (!_stockFlameHidden && _stockFlame.forceRenderingOff))
@@ -174,11 +210,12 @@ namespace SP2MissileSmoke
                 _machFlame = MachDiamondFlame.Create(transform, _stockFlame.gameObject.layer);
             if (_machFlame == null) return;
 
-            Vector3 nozzle = _stockFlame.transform.position;
             float seaLevel = world.FloatingOriginSeaLevel ?? -world.FloatingOriginOffset.y;
             float pressureRatio = Atmosphere.SampleAltitude(nozzle.y - seaLevel).AirDensityRatio;
-            float2 shape = MachDiamondProfile.Shape(_configuredThrust, pressureRatio, _jet);
-            _machFlame.Draw(nozzle, aft, _missile.transform.up, _diameter, shape, Time.time, _flamePhase);
+            float lengthPerDiameter = MachDiamondProfile.LengthPerDiameter(_configuredThrust, pressureRatio, _jet);
+            float expansion = MachDiamondProfile.Expansion(pressureRatio, _jet);
+            _machFlame.Draw(nozzle, aft, _missile.transform.up, _diameter, _nozzleDiameter, lengthPerDiameter,
+                pressureRatio, _jet, expansion, Time.time, _flamePhase);
             _stockFlame.forceRenderingOff = true;
             _stockFlameHidden = true;
         }
@@ -198,16 +235,15 @@ namespace SP2MissileSmoke
             var visuals = MissileVisualSettings.Instance;
             bool customFlame = visuals?.CustomFlame ?? true;
             Vector3 aft = Vector3.back;
+            Vector3 nozzle = Vector3.zero;
             if (_running)
             {
+                nozzle = _visualNozzle != null ? _visualNozzle.position : _source.transform.position;
                 Transform axis = _thrustAxis != null ? _thrustAxis : _missile.transform;
                 aft = ExhaustDirection(-axis.forward, ticking ? dt : 0f);
-                UpdateFlame(aft, customFlame, world);
+                UpdateFlame(nozzle, aft, customFlame, world);
                 if (_nozzleLight != null)
-                {
-                    Transform nozzle = _stockFlame != null ? _stockFlame.transform : _source.transform;
-                    _nozzleLight.transform.position = nozzle.position + aft * Mathf.Clamp(0.5f * _diameter, 0.3f, 1.2f);
-                }
+                    _nozzleLight.transform.position = nozzle + aft * Mathf.Clamp(0.5f * _diameter, 0.3f, 1.2f);
             }
             if (_history != null)
             {
@@ -244,11 +280,13 @@ namespace SP2MissileSmoke
                             AlignExhaustToNozzle = _vectoring
                         };
                         appearance.Apply(ref profile);
-                        Vector3 nozzle = _source.transform.position;
                         var body = _missile.PartScript?.Body?.RigidBody;
                         float3? velocity = body != null && !body.isKinematic
                             ? (float3?)body.GetPointVelocity(nozzle) : null;
-                        _history.Record((float3)nozzle + origin, aft, dt, profile, turbulence, velocity, wind);
+                        float3 worldNozzle = (float3)nozzle + origin;
+                        _history.Record(worldNozzle, aft, dt, profile, turbulence, velocity, wind);
+                        if (_vectoring)
+                            _history.SetNozzleGuide(worldNozzle, aft, math.clamp(5.2f * _nozzleDiameter, 0.24f, 4f));
                     }
                 }
                 var cameras = CameraManagerScript.Instance;

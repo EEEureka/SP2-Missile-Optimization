@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using Unity.Mathematics;
 
 namespace SP2MissileSmoke
@@ -218,7 +220,7 @@ namespace SP2MissileSmoke
             }
         }
 
-        public static void Main()
+        public static void Main(string[] args)
         {
             CheckHotExhaust();
             CheckCameraBudget();
@@ -230,12 +232,14 @@ namespace SP2MissileSmoke
             CheckFreeDrift();
             CheckExhaustMotion();
             CheckVectorNozzleSmoke();
+            CheckNozzleStartTransition();
             CheckThrustLinkedExhaust();
             CheckImmediateAmbientMotion();
             CheckAsynchronousNozzleSamples();
             CheckTwoStageExpansion();
             CheckAppearanceChanges();
             CheckMachDiamondProfile();
+            if (args.Length > 0) WriteNozzleTransitionCsv(args[0]);
             var sampleTrail = Emit();
             Check(sampleTrail.HasTip && sampleTrail.Sections.Count > 20, "missing distance samples");
             Check(sampleTrail.Tip.Position.x == 900f, "head detached from nozzle");
@@ -433,19 +437,44 @@ namespace SP2MissileSmoke
                 MachDiamondProfile.RadialOpacity(0.125f) < 0.55f && MachDiamondProfile.RadialOpacity(0.25f) < 0.001f &&
                 MachDiamondProfile.RadialOpacity(0.75f) < 0.001f, "the view-facing shell kept a hard visible rim");
 
-            float2 standard = MachDiamondProfile.Shape(20000f, 1f, false);
-            float2 stronger = MachDiamondProfile.Shape(120000f, 1f, false);
-            float2 thinAir = MachDiamondProfile.Shape(20000f, 0.02f, false);
-            float2 jet = MachDiamondProfile.Shape(20000f, 1f, true);
-            Check(standard.x == 16f && MachDiamondProfile.ResolveCells(standard.y) == 4,
-                "the reference visual preset changed");
-            Check(stronger.x > standard.x && stronger.y > standard.y && thinAir.x > standard.x && thinAir.y < standard.y &&
-                jet.x < standard.x && jet.y < standard.y, "thrust, air pressure or engine style is missing from the plume");
-            Check(MachDiamondProfile.ResolveCells(-1f) == 1 && MachDiamondProfile.ResolveCells(30f) == MachDiamondProfile.MaxCells &&
-                MachDiamondProfile.ResolveCells(4.52f, 4) == 4 && MachDiamondProfile.ResolveCells(4.70f, 4) == 5,
-                "the automatic ring count exceeds its limits or flickers around the threshold");
-            Check(math.all(MachDiamondProfile.Shape(float.NaN, float.NaN, false) == standard),
+            float standard = MachDiamondProfile.LengthPerDiameter(20000f, 1f, false);
+            float stronger = MachDiamondProfile.LengthPerDiameter(120000f, 1f, false);
+            float thinAir = MachDiamondProfile.LengthPerDiameter(20000f, 0.02f, false);
+            float jet = MachDiamondProfile.LengthPerDiameter(20000f, 1f, true);
+            Check(standard == 16f && stronger > standard && thinAir > standard && jet < standard,
+                "thrust, air pressure or engine style is missing from the plume length");
+            Check(MachDiamondProfile.LengthPerDiameter(float.NaN, float.NaN, false) == standard,
                 "invalid game samples must return the standard plume");
+            CheckMachDiamondBand();
+            float low = MachDiamondProfile.Expansion(1f, false);
+            float middle = MachDiamondProfile.Expansion(0.55f, false);
+            float high = MachDiamondProfile.Expansion(0.02f, false);
+            Check(low == 0f && low < middle && middle < high && high == 1f &&
+                MachDiamondProfile.Expansion(float.NaN, false) == low && MachDiamondProfile.Expansion(0.02f, true) < high,
+                "exhaust expansion must open continuously as pressure drops");
+            MachDiamondProfile.Sample(0f, 0, 4, out float nozzleLow, low);
+            MachDiamondProfile.Sample(0f, 0, 4, out float nozzleHigh, high);
+            MachDiamondProfile.Sample(0.34f, 0, 4, out float bodyLow, low);
+            MachDiamondProfile.Sample(0.34f, 0, 4, out float bodyMid, middle);
+            MachDiamondProfile.Sample(0.34f, 0, 4, out float bodyHigh, high);
+            Check(nozzleLow == nozzleHigh && bodyLow < bodyMid && bodyMid < bodyHigh && bodyHigh > 1.6f * bodyLow,
+                "pressure should expand the outer plume without changing the nozzle attachment");
+            var visibleBody = MachDiamondProfile.Sample(0.34f, 0, 4, out _, high);
+            var diffuseTip = MachDiamondProfile.Sample(0.88f, 0, 4, out float tipRadius, high);
+            Check(diffuseTip.w < 0.2f * visibleBody.w && tipRadius > 0.4f * bodyHigh,
+                "the exhaust tip should turn translucent before the silhouette closes");
+            Check(math.all(MachDiamondProfile.Waver(0f) == float2.zero) && math.length(MachDiamondProfile.Waver(0.72f)) > 0.05f,
+                "the visual waver moved the nozzle attachment or failed to reach the tail");
+            for (int i = 0; i <= 64; i++)
+            {
+                float distance = i / 64f;
+                var sparse = MachDiamondProfile.Sample(distance, 0, 1, out float sparseRadius, high);
+                var dense = MachDiamondProfile.Sample(distance, 0, MachDiamondProfile.MaxCells, out float denseRadius, high);
+                Check(sparseRadius == denseRadius && math.all(sparse == dense), "ring count changed the outer exhaust");
+            }
+            var shortInlet = MachDiamondProfile.Sample(0.045f, 2, 1, out float shortCore);
+            var longInlet = MachDiamondProfile.Sample(0.045f, 2, MachDiamondProfile.MaxCells, out float longCore);
+            Check(shortCore == longCore && math.all(shortInlet == longInlet), "ring count changed the nozzle glow");
             for (int cells = 1; cells <= MachDiamondProfile.MaxCells; cells++)
             {
                 for (int cell = 0; cell < cells; cell++)
@@ -474,11 +503,11 @@ namespace SP2MissileSmoke
                 Check(visiblePeaks == cells, "the rendered mesh sampling dropped or added a ring");
             }
 
-            Check(MachDiamondProfile.ResolveLength(0.25f, 16f, 1f, null) == 4f &&
-                MachDiamondProfile.ResolveLength(0.25f, 16f, 3f, null) == 12f &&
-                MachDiamondProfile.ResolveLength(0.25f, 16f, 3f, 8f) == 8f &&
-                MachDiamondProfile.ResolveLength(1f, 32f, 8f, 8f) == 8f,
-                "fixed length depended on the automatic plume scale");
+            Check(MachDiamondProfile.WidthMultiplier == 1.5f && MachDiamondProfile.MaterialBrightness == 1.65f &&
+                MachDiamondProfile.ResolveLength(0.25f, 16f) == 6f &&
+                MachDiamondProfile.ResolveLength(0.001f, 16f) == MachDiamondProfile.MinLength &&
+                MachDiamondProfile.ResolveLength(20f, 32f) == MachDiamondProfile.MaxLength,
+                "the release plume preset differs from the saved appearance or lost its length limits");
             float firstSpacing = CellPosition(4, 1.5f) - CellPosition(4, 0.5f);
             float lastSpacing = CellPosition(4, 3.5f) - CellPosition(4, 2.5f);
             Check(lastSpacing > firstSpacing && lastSpacing < 1.7f * firstSpacing,
@@ -487,12 +516,132 @@ namespace SP2MissileSmoke
             var forward = new float3(0f, 0f, 1f);
             var preTurn = math.normalize(new float3(-0.10f, 0f, 1f));
             var bend = MachDiamondProfile.TurnBend(preTurn, forward, 0.016f);
-            Check(bend.x > 0.1f && math.dot(bend, forward) == 0f && math.length(bend) <= 0.4451f,
+            Check(bend.x > 0.62f && math.dot(bend, forward) == 0f && math.length(bend) <= 0.7001f,
                 "the visual plume bend has an unexpected direction or magnitude");
+            Check(!MachDiamondProfile.NativeNozzleMoved(forward, forward) &&
+                MachDiamondProfile.NativeNozzleMoved(forward, preTurn) &&
+                SmokeProfile.OneMinusExp(0.016f / MachDiamondProfile.BendResponseSeconds) > 0.40f,
+                "native nozzle motion or the faster fallback response was lost");
             Check(math.all(MachDiamondProfile.TurnBend(forward, forward, 0.016f) == float3.zero) &&
                 math.all(MachDiamondProfile.TurnBend(-forward, forward, 0.016f) == float3.zero) &&
                 math.all(MachDiamondProfile.TurnBend(preTurn, forward, 0f) == float3.zero),
                 "stationary, paused or discontinuous poses produced a plume bend");
+        }
+
+        private static float3 NozzleAft(float degrees)
+        {
+            float radians = math.radians(degrees);
+            return new float3(-math.cos(radians), math.sin(radians), 0f);
+        }
+
+        private static float NozzleDegrees(float3 aft) => math.degrees(math.atan2(aft.y, -aft.x));
+
+        private static void CheckNozzleStartTransition()
+        {
+            float3 angled = NozzleAft(30f);
+            foreach (int fps in new[] { 30, 60, 120 })
+            {
+                foreach (NozzleVisualSource source in Enum.GetValues(typeof(NozzleVisualSource)))
+                {
+                    var transition = new NozzleVisualTransition();
+                    transition.Reset(Aft);
+                    float previous = 0f;
+                    for (int i = 1; i <= fps / 10; i++)
+                    {
+                        float3 shown = transition.Sample(angled, source, 1f / fps);
+                        float degrees = NozzleDegrees(shown);
+                        Check(degrees > previous && degrees - previous < 16f &&
+                            math.abs(math.length(shown) - 1f) < 0.0001f,
+                            "the first deflection still jumped or the blend lost its unit direction");
+                        previous = degrees;
+                    }
+                    Check(math.abs(previous - 30f) < 0.01f,
+                        "a held deflection lost strength or settled too late");
+                    Check(math.all(transition.Sample(Aft, source, 1f / fps) == Aft),
+                        "regular nozzle tracking kept unnecessary lag after the transition");
+                }
+            }
+
+            var handoff = new NozzleVisualTransition();
+            handoff.Reset(Aft);
+            const float dt = 1f / 60f;
+            for (int i = 0; i < 3; i++) handoff.Sample(angled, NozzleVisualSource.BodyEstimate, dt);
+            float3 native = NozzleAft(-24f);
+            float previousDisplay = NozzleDegrees(handoff.Sample(native, NozzleVisualSource.NativeNozzle, 0f));
+            Check(previousDisplay > 10f && previousDisplay < 20f,
+                "paused time consumed the in-progress blend or changed the source");
+            float firstNative = NozzleDegrees(handoff.Sample(native, NozzleVisualSource.NativeNozzle, dt));
+            Check(firstNative < previousDisplay && firstNative > previousDisplay - 4f,
+                "source handoff did not begin from the last displayed angle");
+            native = NozzleAft(-20f);
+            for (int i = 0; i < 6; i++) handoff.Sample(native, NozzleVisualSource.NativeThrust, dt);
+            Check(math.all(handoff.Sample(native, NozzleVisualSource.NativeThrust, dt) == native),
+                "the native thrust source did not take over completely");
+            handoff.Reset(Aft);
+            Check(math.all(handoff.Sample(Aft, NozzleVisualSource.BodyEstimate, dt) == Aft),
+                "new emission kept the previous motor's visual state");
+        }
+
+        private static void WriteNozzleTransitionCsv(string path)
+        {
+            var transition = new NozzleVisualTransition();
+            transition.Reset(Aft);
+            const float dt = 1f / 60f;
+            var rows = new List<string> { "time_seconds,before_degrees,after_degrees,source" };
+            for (int frame = 0; frame <= 24; frame++)
+            {
+                float degrees = frame < 4 ? 0f : frame < 14 ? 30f : 18f;
+                NozzleVisualSource source = frame < 14 ? NozzleVisualSource.BodyEstimate : NozzleVisualSource.NativeNozzle;
+                float3 shown = transition.Sample(NozzleAft(degrees), source, dt);
+                rows.Add(FormattableString.Invariant($"{frame * dt:F5},{degrees:F2},{NozzleDegrees(shown):F2},{source}"));
+            }
+            File.WriteAllLines(path, rows);
+        }
+
+        private static void CheckMachDiamondBand()
+        {
+            var shortTail = MachDiamondProfile.RingBand(4f, 0.25f, 0.25f, 1f, false, -1);
+            var longTail = MachDiamondProfile.RingBand(8f, 0.25f, 0.25f, 1f, false, shortTail.Cells);
+            Check(shortTail.Cells > 0 && longTail.Cells == shortTail.Cells &&
+                math.abs(4f * shortTail.Start - 8f * longTail.Start) < 0.0001f &&
+                math.abs(4f * shortTail.End - 8f * longTail.End) < 0.0001f,
+                "extra fixed tail length stretched or added automatic rings");
+            Check(shortTail.End < 0.71f && longTail.End < 0.4f,
+                "the automatic ring band runs into the diffuse tail");
+
+            var narrower = MachDiamondProfile.RingBand(4f, 0.25f, 0.18f, 1f, false, -1);
+            var jet = MachDiamondProfile.RingBand(4f, 0.25f, 0.25f, 1f, true, -1);
+            var thin = MachDiamondProfile.RingBand(4f, 0.25f, 0.25f, 0.30f, false, -1);
+            var vacuum = MachDiamondProfile.RingBand(4f, 0.25f, 0.25f, 0f, false, -1);
+            var clipped = MachDiamondProfile.RingBand(1f, 0.25f, 0.25f, 1f, false, -1);
+            Check(narrower.Cells > shortTail.Cells && jet.Cells < shortTail.Cells &&
+                thin.Cells > 0 && thin.Cells < shortTail.Cells && vacuum.Cells == 0 && clipped.Cells < shortTail.Cells,
+                "nozzle size, engine style, pressure or short exhaust length failed to affect automatic rings");
+            float baseSpacing = (shortTail.End - shortTail.Start) / shortTail.Cells;
+            float thinSpacing = (thin.End - thin.Start) / thin.Cells;
+            Check(thinSpacing > baseSpacing && (narrower.End - narrower.Start) / narrower.Cells < baseSpacing,
+                "automatic ring spacing did not respond to pressure and nozzle size");
+            var stable = MachDiamondProfile.RingBand(4f, 0.25f, 0.273f, 1f, false, shortTail.Cells);
+            var reduced = MachDiamondProfile.RingBand(4f, 0.25f, 0.29f, 1f, false, shortTail.Cells);
+            Check(stable.Cells == shortTail.Cells && reduced.Cells < stable.Cells,
+                "automatic ring hysteresis fails at a count boundary");
+
+            float3 weights = new float3(1f, longTail.Start, longTail.End);
+            float previous = 0f;
+            for (int i = 0; i <= 128; i++)
+            {
+                float position = math.dot(MachDiamondProfile.CoreAxis(i / 128f), weights);
+                Check(position >= previous && position <= 1f, "the core folds over after applying the axial blend shapes");
+                previous = position;
+            }
+            Check(previous == 1f && math.dot(MachDiamondProfile.CoreAxis(0f), weights) == 0f,
+                "the blended core moved the nozzle anchor or did not reach the tip");
+
+            float first = MachDiamondProfile.Sample(CellPosition(6, 0.5f), 2, 6, out _).w -
+                MachDiamondProfile.Sample(CellPosition(6, 1f), 2, 6, out _).w;
+            float last = MachDiamondProfile.Sample(CellPosition(6, 5.5f), 2, 6, out _).w -
+                MachDiamondProfile.Sample(CellPosition(6, 6f), 2, 6, out _).w;
+            Check(last > 0f && last < 0.35f * first, "later rings do not fade into the diffuse tail");
         }
 
         private static float CellPosition(int cells, float phase)
@@ -553,6 +702,30 @@ namespace SP2MissileSmoke
             newSmoke.Advance(0.08f, 0f, 0f);
             Check(math.distance(math.normalize(newSmoke.Position - newSmoke.Origin), turned) < 0.0001f,
                 "new smoke did not move in the vector nozzle direction before ambient drift");
+
+            var sharedNozzle = new float3(5.03f, 0.02f, 0.05f);
+            int historyCount = trail.Sections.Count;
+            var oldParcel = trail.Sections[0];
+            trail.SetNozzleGuide(sharedNozzle, turned, 1.3f);
+            var guide = trail.RenderKnot(trail.RenderCount - 2);
+            var anchor = trail.RenderKnot(trail.RenderCount - 1);
+            Check(trail.RenderCount == historyCount + 2 && math.all(anchor.Position == sharedNozzle) &&
+                math.distance(guide.Position, sharedNozzle + turned * 1.3f) < 0.0001f &&
+                math.distance(anchor.Tangent, -turned) < 0.0001f && guide.Sequence + 1u == anchor.Sequence &&
+                guide.TrailDistance < anchor.TrailDistance,
+                "the visible smoke segment does not leave the same nozzle along the flame axis");
+            trail.SetNozzleGuide(sharedNozzle, Aft, 1.3f);
+            Check(trail.Sections.Count == historyCount && math.all(trail.Sections[0].Position == oldParcel.Position) &&
+                math.all(trail.Sections[0].ExhaustVelocity == oldParcel.ExhaustVelocity),
+                "rotating the live smoke guide moved previously emitted smoke");
+            trail.SetWind(0, new float3(0f, 0f, 10f));
+            trail.Advance(0.04f, 3f, 1f);
+            Check(math.length(trail.Sections[0].WindOffset - oldParcel.WindOffset) > 0.1f &&
+                math.length(trail.Sections[0].TurbulenceOffset - oldParcel.TurbulenceOffset) > 0.05f,
+                "the visible smoke guide stopped deposited smoke from moving in wind and turbulence");
+            trail.Break();
+            Check(!trail.HasTip && trail.RenderCount == historyCount + 1,
+                "burnout baked the live smoke guide into the historical trail");
         }
 
         private static void CheckThrustLinkedExhaust()

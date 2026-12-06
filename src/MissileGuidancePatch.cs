@@ -55,7 +55,7 @@ namespace SP2MissileOptimization
                     if (codes[i].Calls(rotateVelocity)) velocityCalls++;
                 }
             if (matches != 1 || end <= start || noseCalls != 1 || velocityCalls != 1 || codes[start].blocks.Count != 0)
-                throw new InvalidOperationException("Missile native locked-steering block changed; live PN switch cannot be safely installed.");
+                throw new InvalidOperationException("Missile native locked-steering block changed; proportional navigation cannot be safely installed.");
 
             // Enter only AFTER the native Fired/delay/locked gates. Resume BEFORE
             // native engine force and LimitVelocity, preserving all native state.
@@ -74,9 +74,7 @@ namespace SP2MissileOptimization
 
         private static bool TryApplyProportionalGuidance(MissileFlightPhysicsLegacy physics, Rigidbody body, float deltaTime)
         {
-            // Read the setting every tick: already airborne missiles switch on the
-            // very next fixed update, with no new physics instance or timer reset.
-            if (Plugin.MissileGuidance == null || Plugin.MissileGuidance.Value != MissileGuidanceMode.ProportionalNavigation)
+            if (!Plugin.GuidanceInstalled)
                 return false;
             MissileScript missile = Missile(physics);
             if (missile == null || body == null || missile.Modifier.Seeker == SeekerType.Unguided ||

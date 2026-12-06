@@ -33,11 +33,11 @@ namespace SP2MissileSmoke
         {
             _distances.Clear();
             _length = length;
-            if (length <= 0f || (!history.HasTip && history.Sections.Count == 0))
+            if (length <= 0f || history.RenderCount == 0)
                 return;
 
-            _head = history.HasTip ? history.Sections.Count : history.Sections.Count - 1;
-            var head = history.HasTip ? history.Tip : history.Sections[_head];
+            _head = history.RenderCount - 1;
+            var head = history.RenderKnot(_head);
             _cooling = 1f - math.smoothstep(0f, CoolingSeconds, head.Age);
             if (_cooling <= 0f)
                 return;
@@ -47,7 +47,7 @@ namespace SP2MissileSmoke
             var next = head;
             for (int i = _head - 1; i >= 0 && distance < length; i--)
             {
-                var knot = history.Sections[i];
+                var knot = history.RenderKnot(i);
                 if (knot.Strip != next.Strip || knot.Sequence + 1u != next.Sequence ||
                     knot.TrailDistance >= next.TrailDistance)
                     break;

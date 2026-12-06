@@ -3,7 +3,6 @@ using UnityEngine;
 
 namespace SP2MissileOptimization
 {
-    internal enum MissileGuidanceMode { Native, ProportionalNavigation }
 
     internal struct MissileSteeringLimits
     {

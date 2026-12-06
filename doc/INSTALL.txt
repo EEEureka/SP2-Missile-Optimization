@@ -1,0 +1,13 @@
+SP2 Missile Optimization | Windows x64
+
+1. Close SimplePlanes 2.
+2. Extract this ZIP into the folder containing SimplePlanes 2.exe.
+3. If you already use BepInEx, copy only
+   BepInEx/plugins/SP2MissileOptimization.dll instead.
+4. If SP2MissileSmoke.dll is installed, remove it from BepInEx/plugins.
+5. Start the game. Under Settings > Game, open Missile Optimization.
+   Proportional navigation is enabled automatically. No hotkey is needed.
+
+Use SP2 Gameplay Tweaks 0.4.64 or newer when running both mods.
+To uninstall, close the game and remove SP2MissileOptimization.dll.
+The shared BepInEx runtime can remain installed for other mods.

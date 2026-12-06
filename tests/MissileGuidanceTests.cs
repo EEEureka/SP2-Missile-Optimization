@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -42,12 +43,12 @@ namespace SP2MissileOptimization
                 string path = Path.Combine(args[0], new AssemblyName(e.Name).Name + ".dll");
                 return File.Exists(path) ? Assembly.LoadFrom(path) : null;
             };
-            try { Run(args.Length > 1 ? args[1] : null); Console.WriteLine("PASS: " + assertions + " PN assertions (production patch + actual native legacy source + real Harmony)."); return 0; }
+            try { Run(args.Length > 1 && args[1] != "-" ? args[1] : null, args.Length > 2 ? args[2] : null); Console.WriteLine("PASS: " + assertions + " PN assertions (production patch + actual native legacy source + real Harmony)."); return 0; }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void Run(string recordedLaunchCsv)
+        private static void Run(string recordedLaunchCsv, string loftSideViewCsv)
         {
             TestMath();
             var baseline = new Flight(); baseline.Tick();
@@ -55,11 +56,11 @@ namespace SP2MissileOptimization
             try
             {
                 harmony.PatchAll(Assembly.GetExecutingAssembly());
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.Native;
+                Plugin.GuidanceInstalled = false;
                 var native = new Flight(); native.Tick();
                 Near(native.Body.linearVelocity, baseline.Body.linearVelocity, 0.00001f, "native mode keeps original velocity result");
                 Near(native.Body.transform.forward, baseline.Body.transform.forward, 0.00001f, "native mode keeps original attitude");
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+                Plugin.GuidanceInstalled = true;
                 var pn = new Flight(); pn.Tick();
                 Check(pn.Body.linearVelocity.x > 0 && native.Body.linearVelocity.x < 0, "PN branch is not the native lead-angle branch");
                 Check(pn.Body.ForceCalls == 1 && native.Body.ForceCalls == 1, "native propulsion executes exactly once in both modes");
@@ -80,34 +81,34 @@ namespace SP2MissileOptimization
                 var live = new Flight(0.12f);
                 var target = live.Missile.CurrentTarget;
                 for (int i = 0; i < 4; i++) {
-                    Plugin.MissileGuidance.Value = i % 2 == 0 ? MissileGuidanceMode.Native : MissileGuidanceMode.ProportionalNavigation;
+                    Plugin.GuidanceInstalled = i % 2 != 0;
                     live.Tick();
                 }
                 float delay = (float)AccessTools.Field(typeof(MissileFlightPhysicsLegacy), "_guidanceDelay").GetValue(live.Physics);
-                Near(delay, 0.04f, 0.00001f, "live changes preserve native guidance countdown");
+                Near(delay, 0.04f, 0.00001f, "installation gate preserves native guidance countdown");
                 Check(live.Body.linearVelocity.x == 0, "neither mode bypasses guidance delay");
                 Check(ReferenceEquals(target, live.Missile.CurrentTarget) && live.Missile.FuelRemaining == 3.5f,
-                    "mode switches do not reset target or fuel state");
-                Check(live.Body.ForceCalls == 4, "mode switches do not duplicate or suppress propulsion");
+                    "installation gate does not reset target or fuel state");
+                Check(live.Body.ForceCalls == 4, "installation gate does not duplicate or suppress propulsion");
 
                 live = new Flight();
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.Native; live.Tick();
+                Plugin.GuidanceInstalled = false; live.Tick();
                 Vector3 beforeSwitch = live.Body.linearVelocity;
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation; live.Tick();
+                Plugin.GuidanceInstalled = true; live.Tick();
                 Check(live.Body.linearVelocity.x > beforeSwitch.x, "existing airborne missile changes steering next tick");
                 var expectedNative = new Flight();
                 expectedNative.Body.rotation = live.Body.rotation;
                 expectedNative.Body.linearVelocity = live.Body.linearVelocity;
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.Native;
+                Plugin.GuidanceInstalled = false;
                 live.Tick(); expectedNative.Tick();
-                Near(live.Body.linearVelocity, expectedNative.Body.linearVelocity, 0.00001f, "airborne switch back restores original native computation");
+                Near(live.Body.linearVelocity, expectedNative.Body.linearVelocity, 0.00001f, "inactive patch restores original native computation");
 
                 var limiter = new Flight(); limiter.Body.linearVelocity = new Vector3(0, 0, 600);
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.Native; limiter.Tick();
+                Plugin.GuidanceInstalled = false; limiter.Tick();
                 AccessTools.Field(typeof(MissileFlightPhysicsLegacy), "_maxSpeedReached").SetValue(limiter.Physics, true);
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation; limiter.Tick();
+                Plugin.GuidanceInstalled = true; limiter.Tick();
                 Check((bool)AccessTools.Field(typeof(MissileFlightPhysicsLegacy), "_maxSpeedReached").GetValue(limiter.Physics),
-                    "native max-speed-reached state survives mode change");
+                    "native max-speed-reached state survives the patch gate");
                 Near(limiter.Body.linearVelocity.magnitude, 600, 0.01f, "native speed limiter continues after PN steering");
 
                 var weak = new Flight(); weak.Missile.Modifier.MaxHeadingAngleAdjustmentRate = 1; weak.Missile.Modifier.MaxThrustVectoringRate = 0;
@@ -131,22 +132,19 @@ namespace SP2MissileOptimization
                 exhausted.Missile.Modifier.MaxThrustVectoringRate = 30; exhausted.Missile.OutOfFuel = true; exhausted.Tick();
                 Near(exhausted.Body.transform.forward, Vector3.forward, 0.00001f, "exhausted engine provides no vectoring");
                 Check(exhausted.Body.ForceCalls == 0, "fuel-exhausted native propulsion still skipped");
-                var lofted = new Flight(); lofted.Missile.ConfigureLoft(8000, 0);
-                lofted.Missile.Modifier.LoftPercentage = 0.5f;
-                lofted.Missile.CurrentTarget.Target.Position = new Vector3(0, 0, 8000);
-                lofted.Missile.CurrentTarget.Target.Velocity = Vector3.zero; lofted.Tick();
-                Check(lofted.Body.linearVelocity.y > 0, "actual patch consumes native loft snapshot");
+                TestAuthoredLoftSideView(loftSideViewCsv);
+
                 var gravity = new Flight(); gravity.Body.useGravity = true;
                 gravity.Missile.CurrentTarget.Target.Position = new Vector3(0, 0, 3000);
                 gravity.Missile.CurrentTarget.Target.Velocity = Vector3.zero; gravity.Tick();
                 Check(gravity.Body.linearVelocity.y > 0, "enabled gravity receives bounded lateral compensation");
                 for (int i = 0; i < 100; i++) {
-                    Plugin.MissileGuidance.Value = i % 2 == 0 ? MissileGuidanceMode.Native : MissileGuidanceMode.ProportionalNavigation;
+                    Plugin.GuidanceInstalled = i % 2 != 0;
                     live.Tick();
                 }
-                Check(MissileGuidanceMath.IsFinite(live.Body.linearVelocity), "rapid repeated live switching remains finite");
+                Check(MissileGuidanceMath.IsFinite(live.Body.linearVelocity), "repeated installation-gate transitions remain finite");
 
-                Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+                Plugin.GuidanceInstalled = true;
                 TestSmallAngleSteering();
                 if (recordedLaunchCsv != null) TestRecordedLaunchConditions(recordedLaunchCsv);
                 TestPoweredLaunch();
@@ -379,6 +377,44 @@ namespace SP2MissileOptimization
                 }
             }
             finally { ObservedUnityMath.DropSmallTurns = false; }
+        }
+
+        private static void TestAuthoredLoftSideView(string csvPath)
+        {
+            const float distance = 8000f;
+            const float dt = 0.02f;
+            float[] settings = { 0f, 0.25f, 1f };
+            float[] peaks = new float[settings.Length];
+            using (var csv = csvPath != null ? new StreamWriter(csvPath) : null)
+            {
+                csv?.WriteLine("loft,forward_fraction,rise_fraction");
+                for (int i = 0; i < settings.Length; i++)
+                {
+                    var f = new Flight();
+                    f.Missile.Modifier.LoftPercentage = settings[i];
+                    if (settings[i] > 0f) f.Missile.ConfigureLoft(distance, 0f);
+                    f.Missile.CurrentTarget.Target.Position = new Vector3(0f, 0f, distance);
+                    f.Missile.CurrentTarget.Target.Velocity = Vector3.zero;
+                    float min = 0f;
+                    int frame = 0;
+                    for (; frame < 4000 && f.Body.position.z < 0.98f * distance; frame++)
+                    {
+                        Vector3 p = f.Body.position;
+                        if (!MissileGuidanceMath.IsFinite(p)) throw new Exception("Non-finite authored loft trace");
+                        if (frame % 5 == 0)
+                            csv?.WriteLine(FormattableString.Invariant($"{settings[i]},{p.z / distance:R},{p.y / distance:R}"));
+                        peaks[i] = Math.Max(peaks[i], p.y);
+                        min = Math.Min(min, p.y);
+                        f.Tick(true, dt);
+                        f.Body.position += f.Body.linearVelocity * dt;
+                    }
+                    Check(frame < 4000 && f.Body.position.z >= 0.98f * distance, "authored loft trace completes the comparison window");
+                    if (settings[i] == 0f) Near(min, 0f, 0.001f, "zero loft has no dive in a level scene");
+                    else Check(f.Body.position.y < peaks[i] * 0.5f, "authored loft descends after its peak");
+                }
+            }
+            Near(peaks[0], 0f, 0.001f, "zero loft stays on the level line");
+            Check(peaks[1] > peaks[0] && peaks[2] > peaks[1], "same scene: straight line, shallow loft, high loft");
         }
 
         private static void SimulateIntercept(float dt)

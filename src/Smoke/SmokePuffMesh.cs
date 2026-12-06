@@ -113,7 +113,7 @@ namespace SP2MissileSmoke
         }
 
         private static SmokeTrailHistory.Knot At(SmokeTrailHistory history, int index) =>
-            index < history.Sections.Count ? history.Sections[index] : history.Tip;
+            history.RenderKnot(index);
 
         private void CollectSpans(SmokeTrailHistory history, Camera camera, float3 origin, float renderScale, float density)
         {
@@ -138,7 +138,7 @@ namespace SP2MissileSmoke
             _puffGroups = 0;
             _blendedSpans = 0;
             _viewportLimit = new SmokePuffLayout.ViewportLimit(verticalScale, _eyeDepth, orthographic);
-            int count = history.Sections.Count + (history.HasTip ? 1 : 0);
+            int count = history.RenderCount;
             for (int i = 0; i < count; i++)
             {
                 var a = At(history, i);
@@ -287,7 +287,7 @@ namespace SP2MissileSmoke
                 }
                 candidates += cells;
                 _budget.Grid(i, span.Grid, a.TrailDistance, b.TrailDistance, a.Position - origin - _eye, b.Position - a.Position,
-                    prioritizeLast: history.HasTip && span.End == history.Sections.Count);
+                    prioritizeLast: history.HasTip && span.End == history.RenderCount - 1);
             }
             _budget.Begin();
             while (slots > 0 && candidates-- > 0)

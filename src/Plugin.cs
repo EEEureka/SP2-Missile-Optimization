@@ -1,13 +1,8 @@
-using System;
-using System.IO;
 using System.Linq;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
-using Assets.Scripts.Flight;
 using BepInEx;
-using BepInEx.Configuration;
 using HarmonyLib;
 using SP2MissileSmoke;
-using UnityEngine;
 
 namespace SP2MissileOptimization
 {
@@ -17,17 +12,15 @@ namespace SP2MissileOptimization
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
-        public const string PluginName = "导弹优化补丁";
-        public const string PluginVersion = "1.3.2";
+        public const string PluginName = "Missile Optimization";
+        public const string PluginVersion = "1.4.9";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
-        internal static ConfigEntry<MissileGuidanceMode> MissileGuidance { get; private set; }
+        internal static bool GuidanceInstalled { get; private set; }
 
         private Harmony _harmony;
-        private ConfigEntry<KeyboardShortcut> _guidanceShortcut;
         private WeaponRadarTargetLifecycle _radarTargets;
-        private MachDiamondMenu _machDiamondMenu;
         private bool _smokeInstalled;
 
         private void Awake()
@@ -37,6 +30,7 @@ namespace SP2MissileOptimization
             {
                 InstallGuidance();
                 InstallRadarTargets();
+                InstallFiredMissileDamage();
                 InstallSmoke();
             }
             catch
@@ -44,31 +38,28 @@ namespace SP2MissileOptimization
                 OnDestroy();
                 throw;
             }
-            Logger.LogInfo($"{PluginName} {PluginVersion} 已加载，游戏版本 {Assets.Scripts.Game.Version}，已挂接 {_harmony.GetPatchedMethods().Count()} 个方法。");
+            Logger.LogInfo($"Loaded {PluginName} {PluginVersion} on game version {Assets.Scripts.Game.Version}. Patched {_harmony.GetPatchedMethods().Count()} methods.");
         }
 
         private void InstallGuidance()
         {
             if (HasPatch(LegacyGameplay, "SP2GameplayTweaks.MissileGuidancePatch", "SP2GameplayTweaks.MissileProximityPatch"))
             {
-                Logger.LogWarning("旧版通用插件仍在提供导弹制导补丁。更新通用插件后即可由本插件管理制导方式。");
+                Logger.LogWarning("An older version of SP2 Gameplay Tweaks is handling missile guidance. Update it to let Missile Optimization manage guidance.");
                 return;
             }
 
-            MissileGuidance = Config.Bind("Weapons", "MissileGuidance", ReadLegacyGuidance(),
-                "Native 使用游戏原生制导。ProportionalNavigation 使用比例导引。即时作用于本机模拟的有制导导弹。");
-            _guidanceShortcut = Config.Bind("Input", "ToggleGuidance", new KeyboardShortcut(KeyCode.F10),
-                "在飞行场景中切换导弹制导方式。");
             _harmony.CreateClassProcessor(typeof(MissileGuidancePatch)).Patch();
             _harmony.CreateClassProcessor(typeof(MissileProximityPatch)).Patch();
             _harmony.CreateClassProcessor(typeof(MissileInterceptExplosion)).Patch();
+            GuidanceInstalled = true;
         }
 
         private void InstallRadarTargets()
         {
             if (HasPatch(LegacyGameplay, "SP2GameplayTweaks.WeaponRadarTargetFirePatch", "SP2GameplayTweaks.ExplosiveWeaponBaseOnUpdatePatch"))
             {
-                Logger.LogWarning("旧版通用插件仍在登记离架武器。更新通用插件后即可由本插件登记。");
+                Logger.LogWarning("An older version of SP2 Gameplay Tweaks is registering released weapons as radar targets. Update it to let Missile Optimization handle registration.");
                 return;
             }
 
@@ -77,19 +68,27 @@ namespace SP2MissileOptimization
             _radarTargets = gameObject.AddComponent<WeaponRadarTargetLifecycle>();
         }
 
+        private void InstallFiredMissileDamage()
+        {
+            if (!HasPatch(LegacyGameplay, "SP2GameplayTweaks.FiredMissileExplosionDamagePatch"))
+                _harmony.CreateClassProcessor(typeof(FiredMissileExplosionDamagePatch)).Patch();
+            if (!HasPatch(LegacyGameplay, "SP2GameplayTweaks.FiredMissileExplosiveForcePatch"))
+                _harmony.CreateClassProcessor(typeof(FiredMissileExplosiveForcePatch)).Patch();
+        }
+
         private void InstallSmoke()
         {
             if (HasPatch(LegacySmoke, "SP2MissileSmoke.MissileSmokePatch") ||
                 HasPatch(LegacyGameplay, "SP2GameplayTweaks.MissileSmokePatch"))
             {
-                Logger.LogWarning("旧尾烟补丁已加载。移除独立尾烟插件或更新旧版通用插件后，即可使用本插件的尾烟。");
+                Logger.LogWarning("An older smoke trail patch is active. Remove the standalone SP2 Missile Smoke plugin or update SP2 Gameplay Tweaks to enable these smoke trails.");
                 return;
             }
 
             if (AccessTools.DeclaredMethod(typeof(MissileScript), "StartEngineEffectsLocal") == null ||
                 AccessTools.DeclaredMethod(typeof(MissileScript), "StopEngineEffectsLocal") == null)
             {
-                Logger.LogWarning("当前游戏版本缺少导弹尾烟挂接方法。");
+                Logger.LogWarning("This game version is missing the hooks required for missile smoke trails.");
                 return;
             }
 
@@ -98,29 +97,7 @@ namespace SP2MissileOptimization
             MissileVisualSettings.BindConfig(Config);
             _smokeInstalled = true;
             _harmony.CreateClassProcessor(typeof(MissileVisualSettingsPatch)).Patch();
-            MachDiamondSettings.BindConfig(Config);
-            _harmony.CreateClassProcessor(typeof(MachDiamondMenuInputPatch)).Patch();
-            _machDiamondMenu = gameObject.AddComponent<MachDiamondMenu>();
-            _machDiamondMenu.Initialize(MachDiamondSettings.Instance);
             MissileSmokeLayer.Install(_harmony, Logger);
-        }
-
-        private MissileGuidanceMode ReadLegacyGuidance()
-        {
-            string path = Path.Combine(Paths.ConfigPath, LegacyGameplay + ".cfg");
-            if (!File.Exists(path)) return MissileGuidanceMode.Native;
-
-            try
-            {
-                var legacy = new ConfigFile(path, false) { SaveOnConfigSet = false };
-                var mode = legacy.Bind("Weapons", "MissileGuidance", MissileGuidanceMode.Native).Value;
-                return Enum.IsDefined(typeof(MissileGuidanceMode), mode) ? mode : MissileGuidanceMode.Native;
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                Logger.LogWarning($"读取旧制导设置失败，使用游戏原生制导作为默认值。{ex.Message}");
-                return MissileGuidanceMode.Native;
-            }
         }
 
         private static bool HasPatch(string owner, params string[] patchTypes)
@@ -136,22 +113,11 @@ namespace SP2MissileOptimization
             return false;
         }
 
-        private void Update()
-        {
-            var ui = FlightSceneScript.Instance?.FlightUI;
-            if (ui == null || _guidanceShortcut == null || !_guidanceShortcut.Value.IsDown()) return;
-
-            bool proportional = MissileGuidance.Value != MissileGuidanceMode.ProportionalNavigation;
-            MissileGuidance.Value = proportional ? MissileGuidanceMode.ProportionalNavigation : MissileGuidanceMode.Native;
-            ui.ShowMessage(proportional ? "导弹制导方式已切换为比例导引" : "导弹制导方式已切换为游戏原生", 3f);
-        }
-
         private void OnDestroy()
         {
-            _guidanceShortcut = null;
+            GuidanceInstalled = false;
             _harmony?.UnpatchSelf();
             _harmony = null;
-            MissileGuidance = null;
             if (_radarTargets != null)
             {
                 Destroy(_radarTargets);
@@ -160,13 +126,6 @@ namespace SP2MissileOptimization
             if (_smokeInstalled)
             {
                 _smokeInstalled = false;
-                if (_machDiamondMenu != null)
-                {
-                    _machDiamondMenu.Close();
-                    Destroy(_machDiamondMenu);
-                    _machDiamondMenu = null;
-                }
-                MachDiamondSettings.Shutdown();
                 MissileVisualSettings.Shutdown();
                 MissileSmokeLayer.Shutdown();
                 MissileSmokeTrail.Shutdown();

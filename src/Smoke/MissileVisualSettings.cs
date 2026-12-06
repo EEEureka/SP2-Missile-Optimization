@@ -5,6 +5,7 @@ using Assets.Scripts.UI.Settings;
 using BepInEx.Configuration;
 using HarmonyLib;
 using Jundroo.Common.Settings;
+using SP2MissileOptimization;
 
 namespace SP2MissileSmoke
 {
@@ -26,17 +27,17 @@ namespace SP2MissileSmoke
         private NumericSetting<float> SecondStageSlider { get; set; }
         private NumericSetting<float> LifetimeSlider { get; set; }
 
-        private MissileVisualSettings(ConfigFile config) : base("导弹优化补丁")
+        private MissileVisualSettings(ConfigFile config) : base(Plugin.PluginName)
         {
             _config = config;
             _customFlame = config.Bind(Section, "UseMachDiamondFlame", true,
-                "开启使用马赫环尾焰，关闭使用游戏原版尾焰。");
-            _turbulence = Bind("Turbulence", MissileSmokePreset.Turbulence, 0f, 40f, "烟团的附加乱流风速，单位为米/秒。");
+                "Use the Mach diamond exhaust flame. Turn off to use the game's default flame.");
+            _turbulence = Bind("Turbulence", MissileSmokePreset.Turbulence, 0f, 40f, "Additional turbulence speed for smoke puffs, in meters per second.");
             _firstStage = Bind("FirstStageScale", MissileSmokePreset.FirstStageScale, 1f, 32f,
-                "第一阶段结束时的烟团宽度，以喷口处烟团宽度的倍数表示。");
+                "Smoke puff width at the end of stage 1, as a multiple of its width at the nozzle.");
             _secondStage = Bind("ExpansionRate", MissileSmokePreset.ExpansionRate, 0f, 40f,
-                "第二阶段的基准扩散速度，单位为倍起始宽度/秒。");
-            _lifetime = Bind("LifetimeSeconds", MissileSmokePreset.LifetimeSeconds, 1f, 60f, "烟团的最长寿命，单位为秒。");
+                "Base growth rate during stage 2, measured in initial puff widths per second.");
+            _lifetime = Bind("LifetimeSeconds", MissileSmokePreset.LifetimeSeconds, 1f, 60f, "Maximum lifetime of a smoke puff, in seconds.");
             Expanded = true;
         }
 
@@ -46,12 +47,12 @@ namespace SP2MissileSmoke
 
         protected override void InitializeSettings()
         {
-            FlameToggle = CreateBool("新版马赫环尾焰", "useMachDiamondFlame")
+            FlameToggle = CreateBool("Mach Diamond Flame", "useMachDiamondFlame")
                 .SetDefault(CustomFlame).SetDisplayOrder(0).SetDescription(_customFlame.Description.Description);
-            TurbulenceSlider = Slider("烟迹乱流风速", _turbulence, 0.01f, " 米/秒", 1);
-            FirstStageSlider = Slider("一阶段扩散倍率", _firstStage, 0.25f, "×", 2);
-            SecondStageSlider = Slider("二阶段扩散速度", _secondStage, 0.25f, "×/秒", 3);
-            LifetimeSlider = Slider("烟雾寿命", _lifetime, 0.5f, " 秒", 4);
+            TurbulenceSlider = Slider("Smoke Turbulence", _turbulence, 0.01f, " m/s", 1);
+            FirstStageSlider = Slider("Stage 1 Scale", _firstStage, 0.25f, "×", 2);
+            SecondStageSlider = Slider("Stage 2 Growth Rate", _secondStage, 0.25f, "×/s", 3);
+            LifetimeSlider = Slider("Smoke Lifetime", _lifetime, 0.5f, " s", 4);
         }
 
         public override void RaiseSettingsChangedEvent()

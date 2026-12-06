@@ -12,6 +12,22 @@ namespace SP2MissileSmoke
             return MissileSmokePreset.ResolveDiameter(diameter);
         }
 
+        internal static float GetNozzleDiameter(ParticleSystem fire, float bodyDiameter)
+        {
+            if (fire == null) return bodyDiameter;
+            var shape = fire.shape;
+            var type = shape.shapeType;
+            if (!shape.enabled || (type != ParticleSystemShapeType.Cone && type != ParticleSystemShapeType.ConeVolume &&
+                type != ParticleSystemShapeType.Circle)) return bodyDiameter;
+
+            Vector3 scale = fire.main.scalingMode == ParticleSystemScalingMode.Local ?
+                fire.transform.localScale : fire.transform.lossyScale;
+            float radius = shape.radius * Mathf.Max(Mathf.Abs(scale.x * shape.scale.x), Mathf.Abs(scale.y * shape.scale.y));
+            float diameter = 2f * radius;
+            // Stock particle presets sometimes use oversized sources for bloom instead of the visible nozzle.
+            return diameter >= 0.16f * bodyDiameter && diameter <= 1.3f * bodyDiameter ? diameter : bodyDiameter;
+        }
+
         private static float GetBodyRadius(PartScript part)
         {
             Transform body = part.transform;

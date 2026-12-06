@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$GameDir,
     [Parameter(Mandatory)][string]$Csc,
     [Parameter(Mandatory)][string]$GameSourceDir,
-    [string]$RecordedLaunchCsv
+    [string]$RecordedLaunchCsv,
+    [string]$LoftSideViewCsv
 )
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path $PSScriptRoot -Parent
@@ -26,6 +27,10 @@ if ($RecordedLaunchCsv) {
     $testArguments += (Resolve-Path -LiteralPath $RecordedLaunchCsv).Path
 } else {
     Write-Host 'Running the guidance suite without a recorded launch fixture.'
+    $testArguments += '-'
+}
+if ($LoftSideViewCsv) {
+    $testArguments += $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LoftSideViewCsv)
 }
 & $output @testArguments
 if ($LASTEXITCODE -ne 0) { throw 'Missile guidance behavior tests failed.' }

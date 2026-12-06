@@ -6,3 +6,8 @@ obj/
 *.cfg
 *.log
 __pycache__/
+/.cache/
+/archive/
+/backups/
+/doc/forum/
+/release/

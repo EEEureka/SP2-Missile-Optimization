@@ -25,7 +25,7 @@ $bin = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $bin -Force | Out-Null
 $output = Join-Path $bin 'SP2MissileOptimization.dll'
 $arguments = @('/nologo', '/target:library', '/optimize+', '/deterministic+', '/langversion:7.3', '/nostdlib+',
-    "/out:$output", "/resource:$atlas,SP2MissileSmoke.Puffs.png")
+    "/pathmap:$PSScriptRoot=.", "/out:$output", "/resource:$atlas,SP2MissileSmoke.Puffs.png")
 $arguments += @($references | ForEach-Object { "/reference:$_" })
 $arguments += (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' -File -Recurse | Sort-Object FullName).FullName
 & $Csc @arguments

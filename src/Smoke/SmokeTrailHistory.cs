@@ -169,10 +169,37 @@ namespace SP2MissileSmoke
         private int _strip;
         private uint _nextSequence;
         private bool _recording;
+        private bool _hasNozzleGuide;
+        private Knot _nozzleGuide, _nozzleAnchor;
         internal bool HasTip { get; private set; }
         internal Knot Tip { get; private set; }
+        internal int RenderCount => _knots.Count + (HasTip ? (_hasNozzleGuide ? 2 : 1) : 0);
 
         internal SmokeTrailHistory(uint seed) { _seed = seed; }
+
+        internal Knot RenderKnot(int index)
+        {
+            if (index < _knots.Count) return _knots[index];
+            if (!_hasNozzleGuide) return Tip;
+            return index == _knots.Count ? _nozzleGuide : _nozzleAnchor;
+        }
+
+        internal void SetNozzleGuide(float3 position, float3 aft, float length)
+        {
+            _hasNozzleGuide = HasTip && length > 0f && math.isfinite(length) && math.all(math.isfinite(position));
+            if (!_hasNozzleGuide) return;
+
+            // These two knots only shape the live rendering. Deposited smoke keeps its position and velocity.
+            aft = math.normalizesafe(aft, _lastExhaustDirection);
+            _nozzleAnchor = Tip;
+            _nozzleAnchor.Position = position;
+            _nozzleAnchor.Tangent = -aft;
+            _nozzleAnchor.MaterialAxis = TransportAxis(Tip.MaterialAxis, Tip.Tangent, -aft);
+            _nozzleGuide = _nozzleAnchor;
+            _nozzleGuide.Position += aft * length;
+            _nozzleAnchor.Sequence++;
+            _nozzleAnchor.TrailDistance += length;
+        }
 
         internal void Break()
         {
@@ -181,6 +208,7 @@ namespace SP2MissileSmoke
             _recording = false;
             _heldSeconds = 0f;
             HasTip = false;
+            _hasNozzleGuide = false;
         }
 
         internal void Record(float3 nozzle, float3 exhaustDirection, float dt, SmokeProfile profile, float turbulence,

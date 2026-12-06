@@ -29,8 +29,7 @@ namespace SP2MissileOptimization
         private static readonly Func<MissileScript, float> LaunchAge = AccessTools.MethodDelegate<Func<MissileScript, float>>(
             AccessTools.PropertyGetter(typeof(MissileScript), "TimeSinceLaunch"));
 
-        private static bool Enabled => Plugin.MissileGuidance != null &&
-            Plugin.MissileGuidance.Value == MissileGuidanceMode.ProportionalNavigation;
+        private static bool Enabled => Plugin.GuidanceInstalled;
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(MissileScript), "CheckProximityDetonation")]

@@ -106,7 +106,7 @@ namespace UnityEngine
         public int ForceCalls;
         public void AddForceAtPosition(Vector3 force, Vector3 position, ForceMode mode) { ForceCalls++; linearVelocity += force * (Time.deltaTime / mass); }
     }
-    public static class Time { public static float deltaTime = 0.02f; }
+    public static class Time { public static float deltaTime = 0.02f; public static float time; }
     public static class Physics { public static Vector3 gravity = new Vector3(0, -9.81f, 0); }
     public static class Mathf
     {
@@ -249,9 +249,8 @@ namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
 }
 namespace SP2MissileOptimization
 {
-    internal class GuidanceSetting<T> { internal T Value; }
     internal static class Plugin
     {
-        internal static GuidanceSetting<MissileGuidanceMode> MissileGuidance = new GuidanceSetting<MissileGuidanceMode>();
+        internal static bool GuidanceInstalled;
     }
 }

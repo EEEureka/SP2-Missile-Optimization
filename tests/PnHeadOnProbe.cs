@@ -9,7 +9,7 @@ namespace SP2MissileOptimization
         internal struct Result { internal float Sampled, Swept; }
         internal static void Run(Action<bool, string> check)
         {
-            Plugin.MissileGuidance.Value = MissileGuidanceMode.ProportionalNavigation;
+            Plugin.GuidanceInstalled = true;
             float worst = 0;
             foreach (float dt in new[] { 0.01f, 0.02f, 0.04f })
                 foreach (float speed in new[] { 300f, 600f, 1000f, 2040f })
