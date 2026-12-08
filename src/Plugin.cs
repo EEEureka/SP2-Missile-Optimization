@@ -1,8 +1,13 @@
+using System;
 using System.Linq;
+using Assets.Scripts.Craft;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
+using Assets.Scripts.Flight.Explosions;
+using Assets.Scripts.Multiplayer;
 using BepInEx;
 using HarmonyLib;
 using SP2MissileSmoke;
+using UnityEngine;
 
 namespace SP2MissileOptimization
 {
@@ -13,7 +18,7 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "Missile Optimization";
-        public const string PluginVersion = "1.4.10";
+        public const string PluginVersion = "1.4.13";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
@@ -21,6 +26,7 @@ namespace SP2MissileOptimization
 
         private Harmony _harmony;
         private WeaponRadarTargetLifecycle _radarTargets;
+        private MissileRelayHost _missileRelay;
         private bool _smokeInstalled;
 
         private void Awake()
@@ -31,6 +37,7 @@ namespace SP2MissileOptimization
                 InstallGuidance();
                 InstallRadarTargets();
                 InstallFiredMissileDamage();
+                _harmony.CreateClassProcessor(typeof(DetachedWeaponBulletDamagePatch)).Patch();
                 InstallSmoke();
             }
             catch
@@ -71,10 +78,23 @@ namespace SP2MissileOptimization
 
         private void InstallFiredMissileDamage()
         {
-            if (!HasPatch(LegacyGameplay, "SP2GameplayTweaks.FiredMissileExplosionDamagePatch"))
+            bool ownsBlast = !HasPatch(LegacyGameplay, "SP2GameplayTweaks.FiredMissileExplosionDamagePatch");
+            if (ownsBlast)
                 _harmony.CreateClassProcessor(typeof(FiredMissileExplosionDamagePatch)).Patch();
             if (!HasPatch(LegacyGameplay, "SP2GameplayTweaks.FiredMissileExplosiveForcePatch"))
                 _harmony.CreateClassProcessor(typeof(FiredMissileExplosiveForcePatch)).Patch();
+            if (ownsBlast && _radarTargets != null)
+            {
+                if (Enum.IsDefined(typeof(FlightSceneClientRpcType), MissileRelayHost.RelayType) ||
+                    AccessTools.DeclaredMethod(typeof(ExplosiveForceScript), nameof(ExplosiveForceScript.Detonate),
+                        new[] { typeof(AircraftScript), typeof(Rigidbody), typeof(Vector3?), typeof(int?) }) == null)
+                {
+                    Logger.LogWarning("This game version does not match the missile explosion relay. Ordinary explosions remain enabled.");
+                    return;
+                }
+                _harmony.CreateClassProcessor(typeof(MissileRelayHooks)).Patch();
+                _missileRelay = gameObject.AddComponent<MissileRelayHost>();
+            }
         }
 
         private void InstallSmoke()
@@ -119,6 +139,11 @@ namespace SP2MissileOptimization
             GuidanceInstalled = false;
             _harmony?.UnpatchSelf();
             _harmony = null;
+            if (_missileRelay != null)
+            {
+                Destroy(_missileRelay);
+                _missileRelay = null;
+            }
             if (_radarTargets != null)
             {
                 Destroy(_radarTargets);

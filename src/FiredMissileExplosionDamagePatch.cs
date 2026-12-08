@@ -78,6 +78,13 @@ namespace SP2MissileOptimization
                 return;
             }
 
+            MissileRelayHooks.NoteVanillaHit(missile);
+            ApplyBlastForce(part, missile, appliedForce, direction, attackerPlayerId);
+        }
+
+        internal static void ApplyBlastForce(PartScript part, MissileScript missile, float appliedForce,
+            Vector3 direction, int? attackerPlayerId)
+        {
             if (part.Body != null && part.Body.RigidBody != null)
             {
                 part.Body.RigidBody.AddForceAtPosition(appliedForce * direction, part.transform.position, ForceMode.Impulse);

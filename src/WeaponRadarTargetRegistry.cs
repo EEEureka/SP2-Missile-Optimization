@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Assets.Scripts.Craft;
 using Assets.Scripts.Craft.Parts;
@@ -44,6 +45,7 @@ namespace SP2MissileOptimization
             MissileScript missile = weapon as MissileScript;
             if (missile != null)
             {
+                MissileRelayHost.Instance?.Observe(missile);
                 TryRegisterMissile(missile, force);
                 return;
             }
@@ -289,7 +291,8 @@ namespace SP2MissileOptimization
         internal RadarMissileTarget(MissileScript missile)
             : base(missile)
         {
-            Name = "Missile";
+            var part = missile.PartScript.Part;
+            Name = MissileTargetLabel.Format(missile.CustomName, part?.Name, part?.PartType?.Name);
             TeamId = missile.PartScript.Aircraft.TeamId;
         }
 
@@ -316,6 +319,26 @@ namespace SP2MissileOptimization
                 default:
                     return 0f;
             }
+        }
+    }
+
+    internal static class MissileTargetLabel
+    {
+        private const string Kind = "Missile";
+
+        internal static string Format(string weaponName, string partName, string defaultPartName)
+        {
+            string name = weaponName?.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                name = partName?.Trim();
+                if (string.Equals(name, defaultPartName?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    name = null;
+            }
+
+            return string.IsNullOrEmpty(name) || string.Equals(name, Kind, StringComparison.OrdinalIgnoreCase)
+                ? Kind
+                : Kind + " · " + name;
         }
     }
 
