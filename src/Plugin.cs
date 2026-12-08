@@ -13,7 +13,7 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "Missile Optimization";
-        public const string PluginVersion = "1.4.9";
+        public const string PluginVersion = "1.4.10";
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
@@ -57,6 +57,7 @@ namespace SP2MissileOptimization
 
         private void InstallRadarTargets()
         {
+            _harmony.CreateClassProcessor(typeof(MissileTargetLockPatch)).Patch();
             if (HasPatch(LegacyGameplay, "SP2GameplayTweaks.WeaponRadarTargetFirePatch", "SP2GameplayTweaks.ExplosiveWeaponBaseOnUpdatePatch"))
             {
                 Logger.LogWarning("An older version of SP2 Gameplay Tweaks is registering released weapons as radar targets. Update it to let Missile Optimization handle registration.");

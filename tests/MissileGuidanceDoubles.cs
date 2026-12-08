@@ -107,6 +107,7 @@ namespace UnityEngine
         public void AddForceAtPosition(Vector3 force, Vector3 position, ForceMode mode) { ForceCalls++; linearVelocity += force * (Time.deltaTime / mass); }
     }
     public static class Time { public static float deltaTime = 0.02f; public static float time; }
+    public static class Random { public static float Range(float min, float max) => min; }
     public static class Physics { public static Vector3 gravity = new Vector3(0, -9.81f, 0); }
     public static class Mathf
     {
@@ -130,10 +131,14 @@ namespace Assets.Scripts.Flight.Explosions { public enum ExplosiveWeaponImpactTy
 namespace Assets.Scripts.Flight
 {
     using Assets.Scripts.Flight.Explosions;
+    public class FlightScenePlayer { public bool IsPrimaryLocal = true; }
+    public class FlightUi { public void ShowMessage(string message) { } }
     public class CreateExplosionInfo { public Vector3 Position; }
     public class FlightSceneScript
     {
         public static FlightSceneScript Instance;
+        public static bool IsPeacefulMode;
+        public FlightUi FlightUI = new FlightUi();
         public Multiplayer.FlightSceneNetworkScript FlightSceneNetwork = new Multiplayer.FlightSceneNetworkScript();
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         public void CreateExplosion(string prefab, Vector3 position, float scale, Vector3? direction, int? attacker,
@@ -166,7 +171,13 @@ namespace Assets.Scripts.Flight.WorldObjects.Combat.Targets
 }
 namespace Assets.Scripts.Craft
 {
-    public class AircraftScript { public bool RemoteAircraft; }
+    public class AircraftScript
+    {
+        public bool RemoteAircraft;
+        public bool IsPrimaryLocalPlayer = true;
+        public ushort TeamId;
+        public Flight.FlightScenePlayer Player = new Flight.FlightScenePlayer();
+    }
 }
 namespace Assets.Scripts.Craft.Parts
 {
@@ -180,8 +191,33 @@ namespace Assets.Scripts.Craft.Parts
 }
 namespace Assets.Scripts.Flight.Combat
 {
-    public class Target { public Vector3 Position, Velocity; public bool IsDead; }
-    public class TrackedTarget { public Target Target = new Target(); }
+    public class Target
+    {
+        public Vector3 Position, Velocity;
+        public bool IsDead;
+        public int AlertCount;
+        public bool LastAlertLocked;
+        public virtual float GetSignature(SignatureType signature) => 0f;
+        public float GetBreakLockProbability(SignatureType signature) => 0f;
+        public float GetEvadeLockProbability(SignatureType signature) => 0f;
+        public void Alert(bool locked, ITargetLockSource source, TrackedTarget track)
+        {
+            AlertCount++;
+            LastAlertLocked = locked;
+        }
+    }
+    public class TrackedTarget
+    {
+        public Target Target = new Target();
+        public bool IsAcquiring, IsLocked, Occluded, IsFriendly;
+        public float Angle, Distance, LockPercentage;
+    }
+    public class TargetingSystem
+    {
+        public Craft.AircraftScript Aircraft = new Craft.AircraftScript();
+        public bool IsPlayerTargetingSystem => Aircraft.IsPrimaryLocalPlayer;
+    }
+    public class LaserTarget : Target { public bool IsActive = true; }
 }
 namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
 {
@@ -206,6 +242,8 @@ namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
         public MissileData Modifier = new MissileData();
         public PartScript PartScript = new PartScript();
         public bool Fired = true, OutOfFuel, Detonated, IsLocked = true;
+        public float MinRange = 20f, MaxRange = 50000f, MaxTargetingAngle = 25f;
+        public TargetingStyle TargetingStyle = TargetingStyle.StandardLock;
         public float TimeSinceLaunch { get; set; }
         public TrackedTarget CurrentTarget = new TrackedTarget();
         public Transform transform = new Transform();

@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path $PSScriptRoot -Parent
 $coreDir = Join-Path $GameDir 'BepInEx\core'
 $nativeDir = Join-Path $GameSourceDir 'Assets\Scripts\Craft\Parts\Modifiers\Weapons'
+$nativeCombatDir = Join-Path $GameSourceDir 'Assets\Scripts\Flight\Combat'
 $outputDir = Join-Path $PSScriptRoot 'bin'
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 $output = Join-Path $outputDir 'MissileGuidanceTests.exe'
@@ -16,9 +17,15 @@ $sources = @((Join-Path $projectDir 'src\MissileGuidanceMath.cs'), (Join-Path $p
     (Join-Path $projectDir 'src\MissilePhysicsPose.cs'), (Join-Path $projectDir 'src\MissileProximityMath.cs'),
     (Join-Path $projectDir 'src\MissileProximityPatch.cs'),
     (Join-Path $projectDir 'src\MissileInterceptExplosion.cs'),
+    (Join-Path $projectDir 'src\MissileTargetLockPatch.cs'),
     (Join-Path $nativeDir 'MissileFlightPhysicsLegacy.cs'), (Join-Path $nativeDir 'IMissileFlightPhysics.cs'),
     (Join-Path $PSScriptRoot 'MissileGuidanceDoubles.cs'), (Join-Path $PSScriptRoot 'MissileGuidanceTests.cs'),
-    (Join-Path $PSScriptRoot 'MissileProximityTests.cs'), (Join-Path $PSScriptRoot 'PnHeadOnProbe.cs'))
+    (Join-Path $PSScriptRoot 'MissileProximityTests.cs'), (Join-Path $PSScriptRoot 'PnHeadOnProbe.cs'),
+    (Join-Path $PSScriptRoot 'MissileTargetLockTests.cs'))
+$sources += @('AntiRadiationSeeker', 'IMissileSeeker', 'IRSeeker', 'LaserSeeker', 'MissileSeeker',
+    'RadarSeeker', 'UnguidedSeeker' | ForEach-Object { Join-Path $nativeDir "Seeker\$_.cs" })
+$sources += @('ITargetLockSource', 'SignatureType', 'TargetingStyle' |
+    ForEach-Object { Join-Path $nativeCombatDir "$_.cs" })
 & $Csc /nologo /target:exe /optimize+ /langversion:latest /reference:System.Numerics.dll "/out:$output" "/reference:$coreDir\0Harmony.dll" @sources
 if ($LASTEXITCODE -ne 0) { throw 'Missile guidance test compilation failed.' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'MissileGuidanceTests.exe.config') -Destination "$output.config" -Force

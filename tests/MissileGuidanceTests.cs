@@ -43,7 +43,7 @@ namespace SP2MissileOptimization
                 string path = Path.Combine(args[0], new AssemblyName(e.Name).Name + ".dll");
                 return File.Exists(path) ? Assembly.LoadFrom(path) : null;
             };
-            try { Run(args.Length > 1 && args[1] != "-" ? args[1] : null, args.Length > 2 ? args[2] : null); Console.WriteLine("PASS: " + assertions + " PN assertions (production patch + actual native legacy source + real Harmony)."); return 0; }
+            try { Run(args.Length > 1 && args[1] != "-" ? args[1] : null, args.Length > 2 ? args[2] : null); Console.WriteLine("PASS: " + assertions + " missile assertions (production patches + native source + real Harmony)."); return 0; }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
         }
 
@@ -152,6 +152,7 @@ namespace SP2MissileOptimization
                 SimulateIntercept(0.01f); SimulateIntercept(0.02f); SimulateIntercept(0.04f);
                 PnHeadOnProbe.Run(Check);
                 MissileProximityTests.Run(Check);
+                MissileTargetLockTests.Run(Check);
                 TestInvalidLayout();
             }
             finally { harmony.UnpatchSelf(); }
