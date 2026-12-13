@@ -40,20 +40,20 @@ namespace SP2MissileOptimization
         private static readonly Dictionary<BombScript, RadarBombTarget> BombTargets =
             new Dictionary<BombScript, RadarBombTarget>();
 
-        internal static void TryRegisterReleasedWeapon(object weapon, bool force = false)
+        internal static void TryRegisterReleasedWeapon(object weapon, bool fromFireEvent = false)
         {
             MissileScript missile = weapon as MissileScript;
             if (missile != null)
             {
                 MissileRelayHost.Instance?.Observe(missile);
-                TryRegisterMissile(missile, force);
+                TryRegisterMissile(missile, fromFireEvent);
                 return;
             }
 
             BombScript bomb = weapon as BombScript;
             if (bomb != null)
             {
-                TryRegisterBomb(bomb, force);
+                TryRegisterBomb(bomb);
             }
         }
 
@@ -78,9 +78,9 @@ namespace SP2MissileOptimization
             }
         }
 
-        private static void TryRegisterMissile(MissileScript missile, bool force)
+        private static void TryRegisterMissile(MissileScript missile, bool fromFireEvent)
         {
-            if (MissileTargets.ContainsKey(missile) || !ShouldRegister(missile, force))
+            if (MissileTargets.ContainsKey(missile) || !ShouldRegister(missile, fromFireEvent))
             {
                 return;
             }
@@ -91,46 +91,47 @@ namespace SP2MissileOptimization
             missile.Exploded += OnMissileExploded;
         }
 
-        private static void TryRegisterBomb(BombScript bomb, bool force)
+        private static void TryRegisterBomb(BombScript bomb)
         {
-            if (BombTargets.ContainsKey(bomb) || !ShouldRegister(bomb, force))
+            if (!ShouldRegister(bomb))
             {
                 return;
             }
 
+            // Keep observing after registration. A detacher can also replace the
+            // rigid body between the fire callback and the first free frame.
+            MissileRelayHost.Instance?.Observe(bomb);
+            if (BombTargets.TryGetValue(bomb, out var existing))
+            {
+                if (ReferenceEquals(existing.RigidBody, bomb.PartScript.Body.RigidBody)) return;
+                UnregisterBomb(bomb);
+            }
+            if (FlightSceneScript.Instance?.TargetRegistry == null) return;
             RadarBombTarget target = new RadarBombTarget(bomb);
             RegisterTarget(target);
             BombTargets[bomb] = target;
             bomb.Exploded += OnBombExploded;
         }
 
-        private static bool ShouldRegister(MissileScript missile, bool force)
+        // SP2 的联机事件可能先于本地状态更新。只有逐帧补登记才需要读取这两个标记。
+        private static bool ShouldRegister(MissileScript missile, bool fromFireEvent)
         {
-            if (missile == null || missile.IsDestroyed || (!force && !missile.Fired && !missile.Launched))
+            if (missile == null || missile.IsDestroyed || (!fromFireEvent && !missile.Fired && !missile.Launched))
             {
                 return false;
             }
 
-            return HasUsableWeaponBody(missile.PartScript) && HasOwningAircraft(missile.PartScript);
+            return WeaponTargetValidity.HasUsableBody(missile.PartScript) && HasOwningAircraft(missile.PartScript);
         }
 
-        private static bool ShouldRegister(BombScript bomb, bool force)
+        private static bool ShouldRegister(BombScript bomb)
         {
-            if (bomb == null || bomb.IsDestroyed || (!force && !bomb.Fired && !bomb.Launched))
+            if (!WeaponTargetValidity.IsValidTarget(bomb))
             {
                 return false;
             }
 
-            return HasUsableWeaponBody(bomb.PartScript) && HasOwningAircraft(bomb.PartScript);
-        }
-
-        private static bool HasUsableWeaponBody(PartScript part)
-        {
-            return part != null &&
-                part.Body != null &&
-                part.Body.RigidBody != null &&
-                part.gameObject != null &&
-                part.gameObject.activeInHierarchy;
+            return HasOwningAircraft(bomb.PartScript);
         }
 
         private static bool HasOwningAircraft(PartScript part)
@@ -167,7 +168,7 @@ namespace SP2MissileOptimization
             List<MissileScript> stale = null;
             foreach (KeyValuePair<MissileScript, RadarMissileTarget> pair in MissileTargets)
             {
-                if (ShouldRemove(pair.Key, pair.Value))
+                if (!WeaponTargetValidity.IsLiveMissile(pair.Value))
                 {
                     if (stale == null)
                     {
@@ -221,22 +222,9 @@ namespace SP2MissileOptimization
             }
         }
 
-        private static bool ShouldRemove(MissileScript missile, Target target)
-        {
-            return missile == null ||
-                target == null ||
-                target.IsDead ||
-                missile.IsDestroyed ||
-                !HasUsableWeaponBody(missile.PartScript);
-        }
-
         private static bool ShouldRemove(BombScript bomb, Target target)
         {
-            return bomb == null ||
-                target == null ||
-                target.IsDead ||
-                bomb.IsDestroyed ||
-                !HasUsableWeaponBody(bomb.PartScript);
+            return target == null || !WeaponTargetValidity.IsValidTarget(bomb) || target.IsDead;
         }
 
         private static void UnregisterMissile(MissileScript missile)
@@ -292,7 +280,7 @@ namespace SP2MissileOptimization
             : base(missile)
         {
             var part = missile.PartScript.Part;
-            Name = MissileTargetLabel.Format(missile.CustomName, part?.Name, part?.PartType?.Name);
+            Name = WeaponTargetLabel.Format("Missile", missile.CustomName, part?.Name, part?.PartType?.Name);
             TeamId = missile.PartScript.Aircraft.TeamId;
         }
 
@@ -322,11 +310,9 @@ namespace SP2MissileOptimization
         }
     }
 
-    internal static class MissileTargetLabel
+    internal static class WeaponTargetLabel
     {
-        private const string Kind = "Missile";
-
-        internal static string Format(string weaponName, string partName, string defaultPartName)
+        internal static string Format(string kind, string weaponName, string partName, string defaultPartName)
         {
             string name = weaponName?.Trim();
             if (string.IsNullOrEmpty(name))
@@ -336,9 +322,9 @@ namespace SP2MissileOptimization
                     name = null;
             }
 
-            return string.IsNullOrEmpty(name) || string.Equals(name, Kind, StringComparison.OrdinalIgnoreCase)
-                ? Kind
-                : Kind + " · " + name;
+            return string.IsNullOrEmpty(name) || string.Equals(name, kind, StringComparison.OrdinalIgnoreCase)
+                ? kind
+                : kind + " · " + name;
         }
     }
 
@@ -347,7 +333,8 @@ namespace SP2MissileOptimization
         internal RadarBombTarget(BombScript bomb)
             : base(bomb)
         {
-            Name = "Bomb";
+            var part = bomb.PartScript.Part;
+            Name = WeaponTargetLabel.Format("Bomb", bomb.CustomName, part?.Name, part?.PartType?.Name);
             TeamId = bomb.PartScript.Aircraft.TeamId;
         }
 

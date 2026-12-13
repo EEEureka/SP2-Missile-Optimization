@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using Assets.Scripts.Craft;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
 using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.Combat;
@@ -17,7 +19,7 @@ namespace SP2MissileOptimization
         private struct Intercept
         {
             internal MissileScript Interceptor;
-            internal EnemyWeaponMissileTarget Target;
+            internal IWeapon Target;
         }
 
         [ThreadStatic] private static Intercept _sending;
@@ -28,7 +30,9 @@ namespace SP2MissileOptimization
         private static void BeforeMissileExplosion(MissileScript __instance, ITarget target, out Intercept __state)
         {
             __state = _sending;
-            _sending = new Intercept { Interceptor = __instance, Target = target as EnemyWeaponMissileTarget };
+            _sending = new Intercept { Interceptor = __instance };
+            if (target is EnemyWeaponMissileTarget missile) _sending.Target = missile.Missile;
+            else if (target is EnemyWeaponBombTarget bomb) _sending.Target = bomb.Bomb;
         }
 
         [HarmonyFinalizer]
@@ -62,24 +66,34 @@ namespace SP2MissileOptimization
             if (__exception == null && blast != null) blast.Owner.EndBlast(blast);
         }
 
-        [HarmonyPrefix]
-        [HarmonyPatch(typeof(ExplosiveForceScript), nameof(ExplosiveForceScript.Detonate),
-            new[] { typeof(Assets.Scripts.Craft.AircraftScript), typeof(Rigidbody), typeof(Vector3?), typeof(int?) })]
-        private static void BeforeBlastForce(ExplosiveForceScript __instance)
+        [HarmonyPatch]
+        internal static class BlastHook
         {
-            var blast = _receiving;
-            if (blast == null || blast.Ready) return;
-            blast.Force = __instance.BlastForce;
-            blast.Radius = __instance.BlastRadius;
-            blast.Core = __instance.CriticalBlastRadius;
-            blast.Ready = true;
+            // 0.7.11 adds attackerPlayerId to the 0.7.10 callback. Both expose
+            // the same instance data. Ignore the single-argument forwarding overload.
+            internal static MethodBase TargetMethod() =>
+                AccessTools.DeclaredMethod(typeof(ExplosiveForceScript), nameof(ExplosiveForceScript.Detonate),
+                    new[] { typeof(AircraftScript), typeof(Rigidbody), typeof(Vector3?), typeof(int?) }) ??
+                AccessTools.DeclaredMethod(typeof(ExplosiveForceScript), nameof(ExplosiveForceScript.Detonate),
+                    new[] { typeof(AircraftScript), typeof(Rigidbody), typeof(Vector3?) });
+
+            private static void Prefix(ExplosiveForceScript __instance)
+            {
+                var blast = _receiving;
+                if (blast == null || blast.Ready) return;
+                blast.Force = __instance.BlastForce;
+                blast.Radius = __instance.BlastRadius;
+                blast.Core = __instance.CriticalBlastRadius;
+                blast.EffectSource = __instance;
+                blast.Ready = true;
+            }
         }
 
-        internal static void NoteVanillaHit(MissileScript missile)
+        internal static void NoteVanillaHit(IWeapon weapon)
         {
             if (_receiving == null) return;
-            if (_receiving.AlreadyHit == null) _receiving.AlreadyHit = new List<MissileScript>();
-            _receiving.AlreadyHit.Add(missile);
+            if (_receiving.AlreadyHit == null) _receiving.AlreadyHit = new List<IWeapon>();
+            _receiving.AlreadyHit.Add(weapon);
         }
     }
 }

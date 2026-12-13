@@ -2,7 +2,7 @@
 
 [简体中文](doc/README.zh-CN.md)
 
-A standalone BepInEx plugin for SimplePlanes 2 on Windows x64. It adds new missile exhaust and smoke, proportional navigation, and target selection for released missiles and bombs. Built against **SimplePlanes 2 0.7.10.102**.
+A standalone BepInEx plugin for SimplePlanes 2 on Windows x64. It adds a tactical chart with picture-in-picture, new missile exhaust and smoke, proportional navigation, and target selection for released missiles and bombs. Built against **SimplePlanes 2 0.7.10.102 (Steam public build 26596325)**.
 
 ![A nighttime launch with smoke lit by the exhaust](doc/media/night-launch.png)
 
@@ -19,14 +19,28 @@ A standalone BepInEx plugin for SimplePlanes 2 on Windows x64. It adds new missi
 
 ## Use in game
 
+In flight, press **M** to show or hide the inset. Rebind **Show / hide picture-in-picture** under **Other** in the game's controls. Press **Left Shift + M** or use the inset's top-right button to swap the flight and chart views. Drag the inset by its title bar and resize it from any edge or corner.
+
+Opening the in-flight designer hides both chart views and releases the mouse. Returning to the same flight restores your layout. An inset you hid with **M** stays hidden.
+
+Tracking or locking another player leaves their standing unchanged in both manual and automatic modes. The game still sends its usual notifications and applies its normal rules for damage and team changes.
+
+Open **Rules** at the bottom right of the full-screen chart to select hostile players, hostile missiles, neutral players and neutral missiles independently. New installations start with hostile missiles only. Upgrades keep the existing selection, and switching between Manual and Auto preserves it.
+
+Left-click a radar contact to select it, double-click to observe it, or choose a weapon and salvo size, then right-click a valid contact to fire. A native camera command leaves the observation view. Distance labels measure the 3D distance to your aircraft.
+
+The full-screen chart shows the game clock at the top right. In single-player, use the controls below it to pause, resume or change speed. In multiplayer only the clock appears. Hover over a blue info icon for 0.2 seconds to view a group without changing the selection. The current selection stays amber. Scroll over the list or use the arrows to see more entries.
+
+Missiles touching the water can produce a splash column. The layered smoke effect now applies regardless of the old developer setting. The smoke transition setting uses the puff diameter as a percentage of the current view height. Its initial value is **0.6%**.
+
 Open **Settings → Game → Missile Optimization** and click **Apply** after making changes.
 
 | Setting | Effect |
 | --- | --- |
 | **Mach Diamond Flame** | Toggle between the plugin plume and the stock flame. Smoke settings apply in both modes. |
 | **Smoke Turbulence** | Set the extra turbulence speed in m/s. The game's wind still applies at zero. |
-| **Stage 1 Scale** | Set the smoke width at the end of the first expansion stage, relative to its starting width. |
-| **Stage 2 Growth Rate** | Set the rate of later expansion in starting widths per second. |
+| **Stage 1 Scale** | Each unit represents two initial puff widths at the end of stage one. The default of 16 gives 32 initial widths. |
+| **Stage 2 Growth Rate** | Each unit adds two initial widths per second to the base growth rate. The default of 16.25 gives 32.5 initial widths per second. |
 | **Smoke Lifetime** | Set how long the puffs stay visible. |
 
 Proportional navigation is enabled on installation. There is no guidance-mode hotkey or setting. The plugin does not use **F10** or change the game's self-destruct binding.
@@ -36,11 +50,13 @@ The release uses a **1.5× width** and **1.5× automatic length** for the Mach-d
 ## Install on Windows x64
 
 1. Close SimplePlanes 2.
-2. Download `SP2-Missile-Optimization-v1.4.9-win-x64.zip` from the repository's **Releases** page and check it against `SHA256SUMS.txt`.
+2. Download `SP2-Missile-Optimization-v1.5.0-win-x64.zip` from [Releases](https://github.com/EEEureka/SP2-Missile-Optimization/releases/tag/v1.5.0) and check it against `SHA256SUMS.txt`.
 3. Extract the ZIP into the folder containing `SimplePlanes 2.exe`. It includes [BepInEx 5.4.23.5 Mono x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5).
 4. Remove the older standalone `SP2MissileSmoke.dll` from `BepInEx/plugins` if installed. Start the game and open the settings above.
 
 **Existing BepInEx install or upgrade.** Copy only `BepInEx/plugins/SP2MissileOptimization.dll` from the ZIP into the matching game folder. This keeps the shared runtime and your settings.
+
+**Update notices.** Release builds check GitHub for newer releases by default. Open **News** on the main menu and scroll to the bottom to read the notice. To opt out, turn off **Plugin Update Notices** under **Settings → Game → Plugin Updates**.
 
 **SP2 Gameplay Tweaks.** Use **0.4.64 or newer** alongside this release to put the two fired-missile damage hooks under Missile Optimization. If an older version already owns an overlapping hook, the plugin skips its own copy. Part of the plugin can therefore remain managed by the older mod.
 
@@ -51,8 +67,10 @@ The release uses a **1.5× width** and **1.5× automatic length** for the Mach-d
 Use Windows PowerShell, a local copy of SimplePlanes 2 with BepInEx 5 Mono installed, and a Roslyn C# compiler.
 
 ```powershell
-.\build.ps1 -GameDir '<folder containing SimplePlanes 2.exe>' -Csc '<path to Roslyn csc.exe>'
+.\build.ps1 -GameDir '<folder containing SimplePlanes 2.exe>' -Csc '<path to Roslyn csc.exe>' -ReleaseVersion '<full release version>'
 .\package.ps1
 ```
+
+Include the prerelease suffix in `-ReleaseVersion` when applicable. Omitting it uses a clean checkout's exact release tag. A build without a known release version is marked `dev`, skips update checks and is for local testing.
 
 The build writes `bin/SP2MissileOptimization.dll`. Packaging checks the pinned upstream BepInEx archive, then writes the ZIP and its checksum to `release/`. Pass `-BepInExArchive` to use a verified local copy of the official ZIP. No game files are bundled. [Third-party notices](THIRD_PARTY_NOTICES.md)

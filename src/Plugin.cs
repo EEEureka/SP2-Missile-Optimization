@@ -1,13 +1,13 @@
 using System;
 using System.Linq;
-using Assets.Scripts.Craft;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
-using Assets.Scripts.Flight.Explosions;
 using Assets.Scripts.Multiplayer;
 using BepInEx;
 using HarmonyLib;
 using SP2MissileSmoke;
 using UnityEngine;
+
+[assembly: System.Reflection.AssemblyInformationalVersion(SP2MissileOptimization.Plugin.ReleaseVersion)]
 
 namespace SP2MissileOptimization
 {
@@ -18,13 +18,18 @@ namespace SP2MissileOptimization
     {
         public const string PluginGuid = "local.sp2.missileoptimization";
         public const string PluginName = "Missile Optimization";
-        public const string PluginVersion = "1.4.13";
+        internal const string DevelopmentBaseVersion = "1.5.0";
+        public const string PluginVersion = BuildRelease.CoreVersion;
+        internal const string ReleaseVersion = BuildRelease.Label;
         private const string LegacyGameplay = "local.sp2.gameplaytweaks";
         private const string LegacySmoke = "local.sp2.missilesmoke";
 
         internal static bool GuidanceInstalled { get; private set; }
 
         private Harmony _harmony;
+        private Harmony _newsHarmony;
+        private Map.ChartWindow _chartWindow;
+        private Water.MissileSplashHost _splash;
         private WeaponRadarTargetLifecycle _radarTargets;
         private MissileRelayHost _missileRelay;
         private bool _smokeInstalled;
@@ -45,14 +50,53 @@ namespace SP2MissileOptimization
                 OnDestroy();
                 throw;
             }
-            Logger.LogInfo($"Loaded {PluginName} {PluginVersion} on game version {Assets.Scripts.Game.Version}. Patched {_harmony.GetPatchedMethods().Count()} methods.");
+            _newsHarmony = PluginNewsPatches.Install(Config);
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(Hud.MissileHudPatch)).Patch());
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(Map.ChartInsetBinding)).Patch());
+            TryInstall(() =>
+            {
+                _harmony.CreateClassProcessor(typeof(Map.ChartCameraHooks)).Patch();
+                _harmony.CreateClassProcessor(typeof(Map.ChartPointerHooks)).Patch();
+                _harmony.CreateClassProcessor(typeof(Map.ChartWeaponSelectionPatch)).Patch();
+                _chartWindow = gameObject.AddComponent<Map.ChartWindow>();
+                _chartWindow.Initialize(Config);
+            });
+            TryInstall(() => _splash = Water.MissileSplashHost.Install(gameObject, _harmony));
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(Engagement.PlayerReputationPatch)).Patch());
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(Engagement.HitReputationPatch)).Patch());
+            TryInstall(InstallEngagement);
+            TryInstall(() =>
+            {
+                _harmony.CreateClassProcessor(typeof(Engagement.LocalAiEventDelivery)).Patch();
+                Engagement.LocalAiEventDelivery.Enabled = true;
+            });
+        }
+
+        private static void TryInstall(Action install)
+        {
+            try { install(); }
+            catch (Exception)
+            {
+                // An unavailable optional feature must not prevent other modules from starting.
+            }
+        }
+
+        // 自动交战的补丁与宿主。全部挂在同一个 Harmony 实例上，OnDestroy 时随 UnpatchSelf 一并撤销。
+        // 这些补丁内部都以 AutoEngagement.Active 门控，关闭时逐字退回原版行为。
+        private void InstallEngagement()
+        {
+            Engagement.EngagementSettings.Bind(Config);
+            Engagement.EngagementSettings.SyncEnabled();
+            // 目标选择、武器通道与发射都走自动交战自己的状态，不需要改原版的锁定、
+            // CanFire 或 ProcessTarget。玩家声望规则在手动和自动模式下都生效。
+            _harmony.CreateClassProcessor(typeof(Engagement.AutoEngagementMaintainLockPatch)).Patch();
+            gameObject.AddComponent<Engagement.AutoEngagementHost>();
         }
 
         private void InstallGuidance()
         {
             if (HasPatch(LegacyGameplay, "SP2GameplayTweaks.MissileGuidancePatch", "SP2GameplayTweaks.MissileProximityPatch"))
             {
-                Logger.LogWarning("An older version of SP2 Gameplay Tweaks is handling missile guidance. Update it to let Missile Optimization manage guidance.");
                 return;
             }
 
@@ -67,7 +111,6 @@ namespace SP2MissileOptimization
             _harmony.CreateClassProcessor(typeof(MissileTargetLockPatch)).Patch();
             if (HasPatch(LegacyGameplay, "SP2GameplayTweaks.WeaponRadarTargetFirePatch", "SP2GameplayTweaks.ExplosiveWeaponBaseOnUpdatePatch"))
             {
-                Logger.LogWarning("An older version of SP2 Gameplay Tweaks is registering released weapons as radar targets. Update it to let Missile Optimization handle registration.");
                 return;
             }
 
@@ -86,15 +129,20 @@ namespace SP2MissileOptimization
             if (ownsBlast && _radarTargets != null)
             {
                 if (Enum.IsDefined(typeof(FlightSceneClientRpcType), MissileRelayHost.RelayType) ||
-                    AccessTools.DeclaredMethod(typeof(ExplosiveForceScript), nameof(ExplosiveForceScript.Detonate),
-                        new[] { typeof(AircraftScript), typeof(Rigidbody), typeof(Vector3?), typeof(int?) }) == null)
+                    MissileRelayHooks.BlastHook.TargetMethod() == null)
                 {
-                    Logger.LogWarning("This game version does not match the missile explosion relay. Ordinary explosions remain enabled.");
                     return;
                 }
                 _harmony.CreateClassProcessor(typeof(MissileRelayHooks)).Patch();
+                _harmony.CreateClassProcessor(typeof(MissileRelayHooks.BlastHook)).Patch();
                 _missileRelay = gameObject.AddComponent<MissileRelayHost>();
             }
+        }
+
+        private void Start()
+        {
+            if (_smokeInstalled && SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                SmokePuffMesh.PrewarmAtlas();
         }
 
         private void InstallSmoke()
@@ -102,14 +150,12 @@ namespace SP2MissileOptimization
             if (HasPatch(LegacySmoke, "SP2MissileSmoke.MissileSmokePatch") ||
                 HasPatch(LegacyGameplay, "SP2GameplayTweaks.MissileSmokePatch"))
             {
-                Logger.LogWarning("An older smoke trail patch is active. Remove the standalone SP2 Missile Smoke plugin or update SP2 Gameplay Tweaks to enable these smoke trails.");
                 return;
             }
 
             if (AccessTools.DeclaredMethod(typeof(MissileScript), "StartEngineEffectsLocal") == null ||
                 AccessTools.DeclaredMethod(typeof(MissileScript), "StopEngineEffectsLocal") == null)
             {
-                Logger.LogWarning("This game version is missing the hooks required for missile smoke trails.");
                 return;
             }
 
@@ -118,7 +164,7 @@ namespace SP2MissileOptimization
             MissileVisualSettings.BindConfig(Config);
             _smokeInstalled = true;
             _harmony.CreateClassProcessor(typeof(MissileVisualSettingsPatch)).Patch();
-            MissileSmokeLayer.Install(_harmony, Logger);
+            MissileSmokeLayer.Install(_harmony);
         }
 
         private static bool HasPatch(string owner, params string[] patchTypes)
@@ -136,9 +182,14 @@ namespace SP2MissileOptimization
 
         private void OnDestroy()
         {
+            if (_chartWindow != null) { _chartWindow.enabled = false; Destroy(_chartWindow); _chartWindow = null; }
+            if (_splash != null) { _splash.enabled = false; Destroy(_splash); _splash = null; }
+            if (_newsHarmony != null) PluginNewsPatches.Shutdown(_newsHarmony);
+            Engagement.LocalAiEventDelivery.Enabled = false;
             GuidanceInstalled = false;
             _harmony?.UnpatchSelf();
             _harmony = null;
+            Hud.MissileHudPatch.Shutdown();
             if (_missileRelay != null)
             {
                 Destroy(_missileRelay);

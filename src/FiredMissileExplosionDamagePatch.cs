@@ -3,6 +3,7 @@ using System.Reflection;
 using Assets.Scripts.Craft;
 using Assets.Scripts.Craft.Parts;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
+using Assets.Scripts.Flight.Combat;
 using HarmonyLib;
 using UnityEngine;
 
@@ -31,33 +32,35 @@ namespace SP2MissileOptimization
             }
 
             float falloffRadius = blastRadius - criticalBlastRadius;
-            HashSet<MissileScript> handledMissiles = null;
+            HashSet<IWeapon> handled = null;
             for (int i = 0; i < parts.Count; i++)
             {
                 PartScript part = parts[i];
-                MissileScript missile = part != null ? part.GetModifier<MissileScript>() : null;
-                if (missile == null || !missile.Fired || missile.Detonated)
+                if (part == null) continue;
+                var missile = part.GetModifier<MissileScript>();
+                IWeapon weapon;
+                if (missile != null)
                 {
-                    continue;
+                    if (!missile.Fired || missile.Detonated) continue;
+                    weapon = missile;
+                }
+                else
+                {
+                    var bomb = part.GetModifier<BombScript>();
+                    if (bomb == null || !bomb.Fired || !bomb.Launched || bomb.IsDestroyed || bomb.Detonated ||
+                        part.Aircraft == null || part.Aircraft.RemoteAircraft) continue;
+                    weapon = bomb;
                 }
 
-                if (handledMissiles == null)
-                {
-                    handledMissiles = new HashSet<MissileScript>();
-                }
-                else if (handledMissiles.Contains(missile))
-                {
-                    continue;
-                }
-
-                handledMissiles.Add(missile);
-                ApplyBlastToFiredMissile(part, missile, blastForce, falloffRadius, criticalBlastRadius, blastOrigin, attackerPlayerId);
+                if (handled == null) handled = new HashSet<IWeapon>();
+                if (handled.Add(weapon))
+                    ApplyToReleasedPart(part, weapon, blastForce, falloffRadius, criticalBlastRadius, blastOrigin, attackerPlayerId);
             }
         }
 
-        private static void ApplyBlastToFiredMissile(
+        private static void ApplyToReleasedPart(
             PartScript part,
-            MissileScript missile,
+            IWeapon weapon,
             float blastForce,
             float falloffRadius,
             float criticalBlastRadius,
@@ -78,11 +81,11 @@ namespace SP2MissileOptimization
                 return;
             }
 
-            MissileRelayHooks.NoteVanillaHit(missile);
-            ApplyBlastForce(part, missile, appliedForce, direction, attackerPlayerId);
+            MissileRelayHooks.NoteVanillaHit(weapon);
+            ApplyBlastForce(part, weapon, appliedForce, direction, attackerPlayerId);
         }
 
-        internal static void ApplyBlastForce(PartScript part, MissileScript missile, float appliedForce,
+        internal static void ApplyBlastForce(PartScript part, IWeapon weapon, float appliedForce,
             Vector3 direction, int? attackerPlayerId)
         {
             if (part.Body != null && part.Body.RigidBody != null)
@@ -90,6 +93,14 @@ namespace SP2MissileOptimization
                 part.Body.RigidBody.AddForceAtPosition(appliedForce * direction, part.transform.position, ForceMode.Impulse);
             }
 
+            // A released bomb belongs to the aircraft for networking only. Calling
+            // PartScript.OnDamaged would also credit the hit to the parent aircraft.
+            if (weapon is BombScript bomb)
+            {
+                bomb.OnDamaged(appliedForce, part.transform.position, direction);
+                return;
+            }
+            var missile = (MissileScript)weapon;
             missile.OnExplosiveForceApplied(appliedForce, direction);
             if (!missile.Detonated)
             {

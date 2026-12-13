@@ -9,7 +9,8 @@ namespace SP2MissileSmoke
 {
     internal sealed partial class SmokePuffMesh : IDisposable
     {
-        private const int Frames = 8, Variants = 6, FarVariants = 4, Rows = Variants + FarVariants;
+        // UV row 0 holds the blurred view of a single puff, followed by detail puffs and strips.
+        private const int Frames = 8, Variants = 6, FarVariants = 4, FirstStrip = 1 + Variants, Rows = FirstStrip + FarVariants;
         private const float TileInset = 2f / 96f;
         private static readonly Dictionary<Material, Material> Materials = new Dictionary<Material, Material>();
         private static Texture2D _atlas;
@@ -17,14 +18,15 @@ namespace SP2MissileSmoke
         private static Camera _frustumCamera;
         private static int _frustumFrame = -1;
 
-        private Mesh _mesh;
         private readonly List<Span> _spans = new List<Span>();
         private readonly List<Billboard> _billboards = new List<Billboard>();
+        private readonly SmokeDepthOrder _depthOrder = new SmokeDepthOrder();
         private readonly List<double> _missingOpacity = new List<double>();
         private readonly SmokePuffBudget _budget = new SmokePuffBudget();
         private readonly SmokeExhaustHeat _heat = new SmokeExhaustHeat();
+        private readonly SmokeFrustum _frustum = new SmokeFrustum();
         private float3 _eye;
-        private float _puffDensity, _retention, _fadeDeadline;
+        private float _puffDensity, _retention, _fadeDeadline, _lodThreshold;
         private bool _orthographic;
         private float _projectionPixels, _eyeDepth;
         private int _puffGroups, _blendedSpans;
@@ -36,15 +38,22 @@ namespace SP2MissileSmoke
         private readonly RenderParams _render;
         private readonly bool _flipbook;
         private SmokePuffLayout.ViewportLimit _viewportLimit;
+        private SmokeTrailHistory _history;
+        private Camera _camera;
+        private SmokeSceneLight _light;
+        private float3 _origin, _forward, _right, _up;
+        private bool _routeReduced;
+        private Bounds _instanceBounds;
+        private bool _packingFailed;
 
         private readonly struct Span
         {
             internal readonly int Start, End;
             internal readonly SmokePuffLayout.Grid Grid;
-            internal readonly float Detail, Visibility, PixelsPerMeter, FarWeight, RepresentedPuffs;
+            internal readonly float Detail, Visibility, PixelsPerMeter, LodRadiusFloor, FarWeight, RepresentedPuffs;
 
             internal Span(int start, int end, SmokePuffLayout.Grid grid, float detail, float visibility,
-                float pixelsPerMeter, float farWeight, float representedPuffs)
+                float pixelsPerMeter, float lodRadiusFloor, float farWeight, float representedPuffs)
             {
                 Start = start;
                 End = end;
@@ -52,37 +61,37 @@ namespace SP2MissileSmoke
                 Detail = detail;
                 Visibility = visibility;
                 PixelsPerMeter = pixelsPerMeter;
+                LodRadiusFloor = lodRadiusFloor;
                 FarWeight = farWeight;
                 RepresentedPuffs = representedPuffs;
             }
         }
 
-        private struct Billboard : IComparable<Billboard>
+        private struct Billboard
         {
             internal float3 Center;
             internal float HalfWidth, Radius, Age, Alpha, Rotation, Depth, Heat;
-            internal int Variant, Order;
-
-            public int CompareTo(Billboard other)
-            {
-                int depth = other.Depth.CompareTo(Depth);
-                return depth == 0 ? Order.CompareTo(other.Order) : depth;
-            }
+            internal int Variant;
+            internal float LoopFrame;
+            internal bool MirrorX, MirrorY;
         }
 
-        private SmokePuffMesh(RenderParams render, bool flipbook)
+        private SmokePuffMesh(RenderParams render, bool flipbook, bool layered)
         {
             _render = render;
             _flipbook = flipbook;
+            _layered = layered;
             _useInstances = flipbook && SystemInfo.supportsInstancing &&
                 SystemInfo.graphicsShaderLevel >= 45 && SystemInfo.maxComputeBufferInputsVertex > 0;
         }
 
         internal static SmokePuffMesh Create(RenderParams render, bool flipbook)
         {
+            // The original atlas is only needed if the loop texture or shader is unavailable.
+            bool layered = flipbook && EnsureLoopAtlas();
             if (!Materials.TryGetValue(render.material, out Material material))
             {
-                if (_atlas == null)
+                if (!layered && _atlas == null)
                 {
                     using (Stream stream = typeof(SmokePuffMesh).Assembly.GetManifestResourceStream("SP2MissileSmoke.Puffs.png"))
                     {
@@ -105,44 +114,55 @@ namespace SP2MissileSmoke
                     }
                 }
                 material = new Material(render.material) { name = "Missile smoke puffs" };
-                material.SetTexture(flipbook ? "_BaseMap" : "_MainTex", _atlas);
+                material.SetTexture(flipbook ? "_BaseMap" : "_MainTex", layered ? _loopAtlas : _atlas);
                 Materials.Add(render.material, material);
             }
             render.material = material;
-            return new SmokePuffMesh(render, flipbook);
+            return new SmokePuffMesh(render, flipbook, layered);
         }
 
         private static SmokeTrailHistory.Knot At(SmokeTrailHistory history, int index) =>
             history.RenderKnot(index);
 
-        private void CollectSpans(SmokeTrailHistory history, Camera camera, float3 origin, float renderScale, float density)
+        private void CaptureView(Camera camera, float renderScale)
         {
-            _spans.Clear();
             if (_frustumCamera != camera || _frustumFrame != Time.frameCount)
             {
                 GeometryUtility.CalculateFrustumPlanes(camera, Frustum);
                 _frustumCamera = camera;
                 _frustumFrame = Time.frameCount;
             }
-            bool orthographic = camera.orthographic;
+            for (int i = 0; i < Frustum.Length; i++)
+                _frustum.SetPlane(i, Frustum[i].normal, Frustum[i].distance);
+            Transform view = camera.transform;
+            _eye = view.position;
+            _forward = view.forward;
+            _right = view.right;
+            _up = view.up;
+            _orthographic = camera.orthographic;
             float verticalScale = camera.projectionMatrix.m11;
-            float projection = 0.5f * camera.scaledPixelHeight * renderScale * math.abs(verticalScale);
-            if (!(projection > 0f))
-                return;
-            float3 eye = camera.transform.position;
-            float3 forward = camera.transform.forward;
-            _eye = eye;
-            _orthographic = orthographic;
-            _projectionPixels = projection;
-            _eyeDepth = math.dot(eye, forward);
+            _projectionPixels = 0.5f * camera.scaledPixelHeight * renderScale * math.abs(verticalScale);
+            _eyeDepth = math.dot(_eye, _forward);
+            _viewportLimit = new SmokePuffLayout.ViewportLimit(verticalScale, _eyeDepth, _orthographic);
+            _lodThreshold = MissileVisualSettings.Instance?.LodThreshold ?? SmokePuffLayout.DefaultLodPercent * 0.01f;
+        }
+
+        private void CollectSpans(SmokeTrailHistory history, float3 origin, float density)
+        {
+            _spans.Clear();
             _puffGroups = 0;
             _blendedSpans = 0;
-            _viewportLimit = new SmokePuffLayout.ViewportLimit(verticalScale, _eyeDepth, orthographic);
+            float3 forward = _forward;
             int count = history.RenderCount;
+            if (count == 0 || !(_projectionPixels > 0f))
+                return;
+            var next = At(history, 0);
             for (int i = 0; i < count; i++)
             {
-                var a = At(history, i);
-                var b = i + 1 < count ? At(history, i + 1) : a;
+                var a = next;
+                if (i + 1 < count)
+                    next = At(history, i + 1);
+                var b = next;
                 bool joined = b.Strip == a.Strip &&
                     b.Sequence == a.Sequence + 1u && b.TrailDistance > a.TrailDistance;
                 if (!joined)
@@ -150,13 +170,13 @@ namespace SP2MissileSmoke
                 float3 start = a.Position - origin, end = b.Position - origin;
                 float3 delta = end - start, center = (start + end) * 0.5f;
                 float radius = math.max(a.Size, b.Size);
-                float pixels = orthographic ? projection : projection / math.max(0.1f, math.dot(center - eye, forward));
+                float pixels = _orthographic ? _projectionPixels : _projectionPixels / math.max(0.1f, math.dot(center - _eye, forward));
                 float radiusPixels = radius * pixels;
                 float minRadius = SmokePuffLayout.DrawRadiusFloor(radiusPixels) / pixels;
                 float padding = math.max(2f * minRadius, SmokePuffLayout.StripDrawRadius(radius, pixels, minRadius, 1f) *
                     SmokePuffLayout.StripMaterialWidth(radiusPixels, 0f));
                 float3 extents = 0.5f * math.abs(delta) + padding;
-                if (!GeometryUtility.TestPlanesAABB(Frustum, new Bounds((Vector3)center, (Vector3)(2f * extents))))
+                if (!_frustum.Intersects(center, extents))
                     continue;
                 float visibility = SmokePuffLayout.ScreenCoverage(radius * pixels);
                 if (visibility <= 0f)
@@ -164,16 +184,17 @@ namespace SP2MissileSmoke
                 float detail = math.smoothstep(1.3f, 4f, radius * pixels);
                 float stretch = joined ? math.length(delta) / (b.TrailDistance - a.TrailDistance) : 1f;
                 float spacing = SmokePuffLayout.Spacing((a.Size + b.Size) * 0.5f, pixels, stretch, density);
+                float lodFloor = SmokePuffLayout.LodRadiusFloor(in a, in b);
                 float farWeight = 0f;
-                if (joined && radiusPixels <= 0.75f)
-                    farWeight = 1f;
-                else if (joined && radiusPixels < 4.2f && math.lengthsq(delta) > 0.0001f)
+                if (joined)
                 {
-                    float3 view = orthographic ? forward : math.normalizesafe(center - eye, forward);
-                    float along = math.dot(delta, view);
-                    float endOn = math.abs(along) / math.length(delta);
-                    float lengthPixels = math.sqrt(math.max(0f, math.lengthsq(delta) - along * along)) * pixels;
-                    farWeight = SmokePuffLayout.FarWeight(radius * pixels, endOn, lengthPixels, math.dot(a.Tangent, b.Tangent));
+                    // Only consolidate a span after even its largest, nearest puff has become far.
+                    float age = SmokePuffLayout.TextureAge(math.max(a.Age, b.Age), math.min(a.Profile.Lifetime, b.Profile.Lifetime));
+                    float largest = 1.21f * radius * SmokePuffLayout.PuffRadiusFraction(age);
+                    largest = math.max(largest, 1.21f * lodFloor);
+                    float nearest = math.min(math.dot(start, forward), math.dot(end, forward)) - radius;
+                    float share = _viewportLimit.DiameterFraction(largest, nearest);
+                    farWeight = 1f - math.smoothstep(0.40f * _lodThreshold, 0.80f * _lodThreshold, share);
                 }
                 var grid = default(SmokePuffLayout.Grid);
                 float distance = b.TrailDistance - a.TrailDistance;
@@ -189,45 +210,95 @@ namespace SP2MissileSmoke
                         _blendedSpans++;
                     _puffGroups += joined ? grid.End - grid.First : 1;
                 }
-                _spans.Add(new Span(i, joined ? i + 1 : i, grid, detail, visibility, pixels, farWeight, cells * (2f + 2f * detail)));
+                _spans.Add(new Span(i, joined ? i + 1 : i, grid, detail, visibility, pixels,
+                    lodFloor, farWeight, cells * (2f + 2f * detail)));
             }
         }
 
         internal void Draw(SmokeTrailHistory history, Camera camera, float3 origin, SmokeSceneLight light,
             float renderScale, float density, float retention, float fadeDeadline, float glowLength)
         {
-            density = math.clamp(density, SmokePuffLayout.MinDensity, SmokePuffLayout.MaxDensity);
-            CollectSpans(history, camera, origin, renderScale, density);
-            if (_spans.Count == 0)
+            if (history.RenderCount == 0)
                 return;
+            _distortion = (MissileVisualSettings.Instance?.Turbulence ?? MissileSmokePreset.Turbulence) /
+                MissileSmokePreset.Turbulence;
+            CaptureView(camera, renderScale);
             _heat.Update(history, glowLength);
             light.UseHdr = _flipbook && (_heat.IsHot || light.HasNozzleLights);
             if (_flipbook)
                 light.BindColor(_render.matProps);
-            Transform view = camera.transform;
-            BuildBillboards(history, origin, view.forward, view.right, view.up, density, retention, fadeDeadline);
-            if (_billboards.Count == 0)
-                return;
+            _origin = origin;
+            _camera = camera;
+            _history = history;
+            _light = light;
+            _puffDensity = math.clamp(density, SmokePuffLayout.MinDensity, SmokePuffLayout.MaxDensity);
+            _retention = retention;
+            _fadeDeadline = fadeDeadline;
+            _routeReduced = BeginInstances(camera, light);
+            SmokePuffBatch.Schedule(this, history.RenderCount + _puffGroups);
+        }
 
-            if (!TryDrawInstances(camera, light))
-                WriteMesh(camera, light);
+        internal void PreparePuffs()
+        {
+            if (_history == null)
+                return;
+            if (_layered)
+            {
+                BuildLayeredPuffs();
+            }
+            else
+            {
+                CollectSpans(_history, _origin, _puffDensity);
+                if (_spans.Count == 0)
+                {
+                    _billboards.Clear();
+                    return;
+                }
+                BuildBillboards(_history, _origin, _forward, _right, _up);
+            }
+            if (_useInstances && _billboards.Count != 0)
+            {
+                try
+                {
+                    _instanceBounds = PackInstances(_right, _up, _light, _routeReduced);
+                }
+                catch (Exception)
+                {
+                    // The material, buffers and fallback mesh must be handled on the main thread.
+                    _packingFailed = true;
+                }
+            }
+        }
+
+        internal void SkipFrame() => _billboards.Clear();
+
+        // A dying trail can lose its own light while it still crosses a hot one.
+        // Encode the entire frame consistently so both can share one ordered draw.
+        internal static void ShareLightRange(List<SmokePuffMesh> pending)
+        {
+            bool hdr = false;
+            foreach (var mesh in pending) hdr |= mesh._light.UseHdr;
+            if (!hdr) return;
+            foreach (var mesh in pending)
+            {
+                if (!mesh._flipbook || mesh._light.UseHdr) continue;
+                mesh._light.UseHdr = true;
+                mesh._light.BindColor(mesh._render.matProps);
+            }
         }
 
         private void BuildBillboards(SmokeTrailHistory history, float3 origin, float3 forward,
-            float3 right, float3 up, float density, float retention, float fadeDeadline)
+            float3 right, float3 up)
         {
-            float alphaScale = math.min(1.5f, 1f / density);
-            _puffDensity = density;
-            _retention = retention;
-            _fadeDeadline = fadeDeadline;
+            float alphaScale = math.min(1.5f, 1f / _puffDensity);
             _billboards.Clear();
             AddFarSegments(history, origin, forward, right, up);
             int groups = _puffGroups + _blendedSpans + _billboards.Count;
             if (groups > SmokePuffBudget.FadeStart)
-                AddBudgetedGroups(history, origin, forward, right, up, alphaScale, retention, fadeDeadline);
+                AddBudgetedGroups(history, origin, forward, right, up, alphaScale, _retention, _fadeDeadline);
             else
-                AddAllPuffs(history, origin, forward, right, up, alphaScale, retention, fadeDeadline);
-            _billboards.Sort();
+                AddAllPuffs(history, origin, forward, right, up, alphaScale, _retention, _fadeDeadline);
+            _depthOrder.Sort(_billboards.Count);
         }
 
         private void AddAllPuffs(SmokeTrailHistory history, float3 origin, float3 forward, float3 right, float3 up, float alphaScale,
@@ -356,6 +427,7 @@ namespace SP2MissileSmoke
                 float radius = math.max(a.Size, b.Size);
                 float visibility = span.Visibility;
                 float representedPuffs = span.RepresentedPuffs;
+                float lodFloor = span.LodRadiusFloor;
                 // Anchor batches to persistent knot IDs so retiring old smoke cannot
                 // shift the grouping. Only combine subpixel sections that follow a chord.
                 int end = first + 1;
@@ -373,6 +445,7 @@ namespace SP2MissileSmoke
                         pixels = math.max(pixels, next.PixelsPerMeter);
                         visibility = math.min(visibility, next.Visibility);
                         representedPuffs += next.RepresentedPuffs;
+                        lodFloor = math.max(lodFloor, next.LodRadiusFloor);
                         radiusPixels = math.max(radiusPixels, radius * pixels);
                         end++;
                     }
@@ -393,7 +466,7 @@ namespace SP2MissileSmoke
                     merge *= 1f - math.smoothstep(0.35f, 0.70f, error);
                 }
                 if (merge > 0.002f)
-                    AddStrip(in a, in b, origin, forward, right, up, pixels, radius, visibility, merge, representedPuffs, 0f);
+                    AddStrip(in a, in b, origin, forward, right, up, pixels, radius, visibility, merge, representedPuffs, 0f, lodFloor);
                 if (merge < 0.998f)
                 {
                     for (int i = first; i < end; i++)
@@ -408,16 +481,16 @@ namespace SP2MissileSmoke
             var a = At(history, span.Start);
             var b = At(history, span.End);
             AddStrip(in a, in b, origin, forward, right, up, span.PixelsPerMeter, math.max(a.Size, b.Size),
-                span.Visibility, weight, span.RepresentedPuffs, _heat.Across(span.Start, span.End));
+                span.Visibility, weight, span.RepresentedPuffs, _heat.Across(span.Start, span.End), span.LodRadiusFloor);
         }
 
         private void AddStrip(in SmokeTrailHistory.Knot a, in SmokeTrailHistory.Knot b, float3 origin,
             float3 forward, float3 right, float3 up, float pixels, float radius, float visibility, float weight,
-            float representedPuffs, float heat)
+            float representedPuffs, float heat, float lodFloor)
         {
             float seconds = (a.Age + b.Age) * 0.5f;
             float lifetime = (a.Profile.Lifetime + b.Profile.Lifetime) * 0.5f;
-            float age = TextureAge(seconds, lifetime);
+            float age = SmokePuffLayout.TextureAge(seconds, lifetime);
             float sourceAlpha = (a.Alpha + b.Alpha) * 0.5f * visibility;
             if (sourceAlpha <= 0f)
                 return;
@@ -456,15 +529,14 @@ namespace SP2MissileSmoke
             alpha *= SmokePuffLayout.StripMaterialOpacity(radiusPixels, age);
             if (alpha <= 1f / 255f)
                 return;
-            AddBillboard(new Billboard {
+            float sortDepth = math.dot(center, forward);
+            float lodRadius = math.max(radius * SmokePuffLayout.PuffRadiusFraction(age), lodFloor);
+            AddLodBillboard(new Billboard {
                 Center = center, HalfWidth = halfWidth, Radius = stripRadius,
                 Age = age, Alpha = alpha, Heat = heat, Rotation = math.atan2(chord.y, chord.x),
-                Depth = math.dot(center, forward), Variant = Variants + (int)(seed % FarVariants), Order = _billboards.Count
-            }, a.Profile.MaxParticleSize);
+                Depth = sortDepth, Variant = 1 + (int)(seed % Variants)
+            }, FirstStrip + (int)(seed % FarVariants), lodRadius, a.Profile.MaxParticleSize);
         }
-
-        private static float TextureAge(float seconds, float life) =>
-            math.saturate(seconds / math.max(0.1f, math.min(11f, 0.75f * life)));
 
         private void AddSection(in SmokeTrailHistory.Knot a, in SmokeTrailHistory.Knot b, float t, uint sample,
             float3 origin, float3 forward, Span span, float weight, float retention, float fadeDeadline, float representation = 1f)
@@ -473,7 +545,7 @@ namespace SP2MissileSmoke
             float size = math.lerp(a.Size, b.Size, t);
             float seconds = math.lerp(a.Age, b.Age, t);
             float life = math.lerp(a.Profile.Lifetime, b.Profile.Lifetime, t);
-            float age = TextureAge(seconds, life);
+            float age = SmokePuffLayout.TextureAge(seconds, life);
             float heat = _heat.At(span.Start, span.End, t);
             float baseAlpha = math.lerp(a.Alpha, b.Alpha, t) * SmokePuffLayout.PuffAlphaScale(age) * span.Visibility * weight;
             if (baseAlpha <= 1f / 255f)
@@ -488,16 +560,19 @@ namespace SP2MissileSmoke
             var random = new Unity.Mathematics.Random(seed);
             float phase = random.NextFloat(0f, 2f * math.PI);
             float puffSize = size * SmokePuffLayout.PuffRadiusFraction(age);
+            float lodSize = math.max(puffSize, span.LodRadiusFloor);
             float minRadius = SmokePuffLayout.DrawRadiusFloor(size * span.PixelsPerMeter) / span.PixelsPerMeter;
             for (int i = 0; i < 4; i++)
             {
                 float angle = phase + (i + random.NextFloat(-0.23f, 0.23f)) * (0.5f * math.PI);
                 float radialOffset = size * random.NextFloat(0.26f, 0.66f);
                 float axialOffset = size * random.NextFloat(-0.26f, 0.26f);
-                float radius = math.max(minRadius, puffSize * random.NextFloat(0.77f, 1.21f));
+                float sizeVariation = random.NextFloat(0.77f, 1.21f);
+                float naturalRadius = puffSize * sizeVariation;
+                float radius = math.max(minRadius, naturalRadius);
                 float variation = math.lerp(1f, random.NextFloat(0.8f, 1.16f), (1f - age) * (1f - age));
                 float rotation = random.NextFloat(0f, 2f * math.PI);
-                int variant = random.NextInt(Variants);
+                int variant = 1 + random.NextInt(Variants);
                 if (survival[i] <= 0f)
                     continue;
                 float alpha = baseAlpha * variation * ((i & 1) == 0 ? 1f : span.Detail);
@@ -508,10 +583,28 @@ namespace SP2MissileSmoke
                     continue;
                 math.sincos(angle, out float sin, out float cos);
                 float3 position = center + (axis * cos + side * sin) * radialOffset + tangent * axialOffset;
-                AddBillboard(new Billboard {
+                AddLodBillboard(new Billboard {
                     Center = position, HalfWidth = radius, Radius = radius, Age = age, Alpha = alpha, Heat = heat, Rotation = rotation,
-                    Depth = math.dot(position, forward), Variant = variant, Order = _billboards.Count
-                }, a.Profile.MaxParticleSize);
+                    Depth = math.dot(position, forward), Variant = variant
+                }, 0, lodSize * sizeVariation, a.Profile.MaxParticleSize);
+            }
+        }
+
+        private void AddLodBillboard(Billboard puff, int farVariant, float lodRadius, float maxParticleSize)
+        {
+            float share = _viewportLimit.DiameterFraction(lodRadius, puff.Depth);
+            float far = SmokePuffLayout.FarWeight(share, _lodThreshold);
+            float alpha = puff.Alpha;
+            if (far < 1f)
+            {
+                puff.Alpha = far == 0f ? alpha : SmokePuffLayout.SoftLayerOpacity(alpha, 1f - far);
+                AddBillboard(puff, maxParticleSize);
+            }
+            if (far > 0f)
+            {
+                puff.Variant = farVariant;
+                puff.Alpha = far == 1f ? alpha : SmokePuffLayout.SoftLayerOpacity(alpha, far);
+                AddBillboard(puff, maxParticleSize);
             }
         }
 
@@ -528,32 +621,35 @@ namespace SP2MissileSmoke
                 puff.HalfWidth *= scale;
                 puff.Radius *= scale;
             }
+            _depthOrder.Add(_billboards.Count, puff.Depth);
             _billboards.Add(puff);
         }
 
-        private void WriteMesh(Camera camera, SmokeSceneLight light)
+        private void WriteMesh(ref Mesh mesh, Material material, List<PuffRef> items, int start, int count)
         {
-            if (_mesh == null)
+            if (mesh == null)
             {
-                _mesh = new Mesh { name = "Missile smoke puffs" };
-                _mesh.MarkDynamic();
+                mesh = new Mesh { name = "Missile smoke puffs" };
+                mesh.MarkDynamic();
             }
-            Transform view = camera.transform;
-            BuildVertices(view.right, view.up, light);
-            _mesh.Clear();
-            _mesh.SetVertices(_vertices);
-            _mesh.SetColors(_colors);
-            _mesh.SetUVs(0, _uv);
+            BuildVertices(_right, _up, _light, items, start, count);
+            mesh.Clear();
+            if (count > 16383 && mesh.indexFormat != UnityEngine.Rendering.IndexFormat.UInt32)
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.SetVertices(_vertices);
+            mesh.SetColors(_colors);
+            mesh.SetUVs(0, _uv);
             if (_flipbook)
-                _mesh.SetUVs(1, _blend);
-            _mesh.SetTriangles(_indices, 0);
+                mesh.SetUVs(1, _blend);
+            mesh.SetTriangles(_indices, 0);
             var render = _render;
-            render.camera = camera;
-            render.worldBounds = _mesh.bounds;
-            Graphics.RenderMesh(in render, _mesh, 0, Matrix4x4.identity);
+            render.material = material;
+            render.camera = _camera;
+            render.worldBounds = mesh.bounds;
+            Graphics.RenderMesh(in render, mesh, 0, Matrix4x4.identity);
         }
 
-        private void BuildVertices(float3 right, float3 up, SmokeSceneLight light)
+        private void BuildVertices(float3 right, float3 up, SmokeSceneLight light, List<PuffRef> items, int first, int count)
         {
             _vertices.Clear();
             _colors.Clear();
@@ -561,17 +657,21 @@ namespace SP2MissileSmoke
             _blend.Clear();
             _indices.Clear();
             float3 baseRgb = light.BaseRgb;
-            foreach (Billboard puff in _billboards)
+            int columns = SheetColumns, rows = SheetRows;
+            for (int index = first; index < first + count; index++)
             {
+                Billboard puff = items[index].Puff;
                 math.sincos(puff.Rotation, out float sin, out float cos);
                 float3 x = puff.HalfWidth * (right * cos + up * sin);
                 float3 y = puff.Radius * (up * cos - right * sin);
-                float frameTime = (Frames - 1) * puff.Age;
+                if (puff.MirrorX) x = -x;
+                if (puff.MirrorY) y = -y;
+                float frameTime = _layered ? puff.LoopFrame : (Frames - 1) * puff.Age;
                 int frame = (int)frameTime;
-                float advance = math.min(frame + 1, Frames - 1) - frame;
+                float advance = math.min(frame + 1, columns - 1) - frame;
                 float blend = math.frac(frameTime);
-                float left = (frame + TileInset) / Frames, rightUv = (frame + 1f - TileInset) / Frames;
-                float bottom = (puff.Variant + TileInset) / Rows, top = (puff.Variant + 1f - TileInset) / Rows;
+                float left = (frame + TileInset) / columns, rightUv = (frame + 1f - TileInset) / columns;
+                float bottom = (puff.Variant + TileInset) / rows, top = (puff.Variant + 1f - TileInset) / rows;
                 int start = _vertices.Count;
                 _vertices.Add(puff.Center - x - y);
                 _vertices.Add(puff.Center - x + y);
@@ -584,7 +684,7 @@ namespace SP2MissileSmoke
                     if (_flipbook)
                         _blend.Add(new Vector2(blend, 0f));
                 }
-                advance /= Frames;
+                advance /= columns;
                 _uv.Add(new Vector4(left, bottom, left + advance, bottom));
                 _uv.Add(new Vector4(left, top, left + advance, top));
                 _uv.Add(new Vector4(rightUv, top, rightUv + advance, top));
@@ -596,16 +696,13 @@ namespace SP2MissileSmoke
 
         public void Dispose()
         {
-            _instanceBuffer?.Dispose();
-            _instanceBuffer = null;
-            _reducedBuffer?.Dispose();
-            _reducedBuffer = null;
-            if (_mesh != null)
-                UnityEngine.Object.Destroy(_mesh);
+            _history = null;
+            _camera = null;
         }
 
         internal static void ReleaseMaterials()
         {
+            ReleaseDrawSlots();
             ReleaseInstanceResources();
             foreach (Material material in Materials.Values)
                 UnityEngine.Object.Destroy(material);
@@ -613,6 +710,10 @@ namespace SP2MissileSmoke
             if (_atlas != null)
                 UnityEngine.Object.Destroy(_atlas);
             _atlas = null;
+            if (_loopAtlas != null)
+                UnityEngine.Object.Destroy(_loopAtlas);
+            _loopAtlas = null;
+            _loopsUnavailable = false;
             _frustumCamera = null;
             _frustumFrame = -1;
         }

@@ -15,6 +15,9 @@ namespace SP2MissileSmoke
     {
         private static readonly Dictionary<MissileScript, MissileSmokeTrail> Trails =
             new Dictionary<MissileScript, MissileSmokeTrail>();
+        private static readonly SmokeHistoryBatch Histories = new SmokeHistoryBatch(SmokePuffBatch.Workers);
+        private static int _batchFrame = -1;
+        private int _windFrame = -1;
 
         private MissileScript _missile;
         private ParticleSystem _source;
@@ -46,6 +49,7 @@ namespace SP2MissileSmoke
                 return;
             if (!Trails.TryGetValue(missile, out MissileSmokeTrail trail) || trail == null)
             {
+                SmokePuffBatch.Ensure(flight.gameObject);
                 var owner = new GameObject("Missile smoke trail") { layer = smoke.gameObject.layer };
                 owner.transform.SetParent(flight.transform, false);
                 trail = owner.AddComponent<MissileSmokeTrail>();
@@ -87,7 +91,6 @@ namespace SP2MissileSmoke
                 trail._mesh = MissileSmokeMesh.Create(renderer, trail.gameObject);
                 if (trail._mesh == null)
                 {
-                    Debug.LogWarning("SP2 Missile Smoke could not load the smoke material. Using native exhaust.");
                     return;
                 }
                 trail._history = new SmokeTrailHistory((uint)missile.GetInstanceID());
@@ -220,6 +223,35 @@ namespace SP2MissileSmoke
             _stockFlameHidden = true;
         }
 
+        private static void AdvanceHistories(int frame, float3 origin, float dt, SmokeAppearance appearance,
+            float turbulence, float wind)
+        {
+            _batchFrame = frame;
+            try
+            {
+                foreach (var trail in Trails.Values)
+                {
+                    // Newly created, stopping or reconfigured trails keep their normal
+                    // LateUpdate ordering. Unity objects are touched only on this thread.
+                    if (trail == null || !trail.isActiveAndEnabled || trail._history == null ||
+                        trail._history.Sections.Count == 0 || !trail._appearance.Matches(appearance) ||
+                        trail._history.AdvancedFrame == frame)
+                        continue;
+                    if (trail._running && (trail._missile == null || !trail._missile.gameObject.activeInHierarchy ||
+                        trail._source == null))
+                        continue;
+                    trail._wind.Sample(trail._history, origin, dt, wind);
+                    trail._windFrame = frame;
+                    Histories.Add(trail._history);
+                }
+                Histories.Run(frame, dt, turbulence, wind);
+            }
+            catch (System.Exception)
+            {
+                Histories.Clear();
+            }
+        }
+
         private void LateUpdate()
         {
             if (_running && (_missile == null || !_missile.gameObject.activeInHierarchy || _source == null))
@@ -254,12 +286,21 @@ namespace SP2MissileSmoke
                     _appearance = appearance;
                 }
                 float3 origin = world.FloatingOriginOffset;
+                if (PauseManager.Paused && _running && _missile.PartScript?.Aircraft?.RemoteAircraft == true)
+                    _history.ObservePausedNozzle((float3)nozzle + origin);
                 if (ticking)
                 {
                     float turbulence = visuals?.Turbulence ?? MissileSmokePreset.Turbulence;
                     float wind = MissileSmokePreset.WindInfluence;
-                    _wind.Sample(_history, origin, dt, wind);
-                    _history.Advance(dt, turbulence, wind);
+                    int frame = Time.frameCount;
+                    if (frame != _batchFrame && Trails.Count >= 4 && Histories.Enabled)
+                        AdvanceHistories(frame, origin, dt, appearance, turbulence, wind);
+                    if (_history.AdvancedFrame != frame)
+                    {
+                        if (_windFrame != frame)
+                            _wind.Sample(_history, origin, dt, wind);
+                        _history.Advance(dt, turbulence, wind, frame);
+                    }
                     var modifier = _running && _missile != null ? _missile.PartModifier as MissileData : null;
                     if (_running && modifier == null)
                         StopEmission();
@@ -310,6 +351,7 @@ namespace SP2MissileSmoke
 
         internal static void Shutdown()
         {
+            SmokePuffBatch.Shutdown();
             foreach (MissileSmokeTrail trail in Trails.Values)
             {
                 if (trail == null)

@@ -3,7 +3,8 @@ using System.IO;
 
 namespace SP2MissileOptimization
 {
-    internal enum MissileRelayKind : byte { Probe = 1, Ready = 2, Intercept = 3 }
+    // The v2 header and missile payload stay unchanged. Earlier readers reject kind 4.
+    internal enum MissileRelayKind : byte { Probe = 1, Ready = 2, Intercept = 3, BombIntercept = 4 }
 
     internal struct RelayPoint : IEquatable<RelayPoint>
     {
@@ -42,6 +43,7 @@ namespace SP2MissileOptimization
         private const byte Version = 2;
         private const int HeaderSize = 30, InterceptSize = HeaderSize + 64;
         internal MissileRelayKind Kind;
+        internal bool IsIntercept => Kind == MissileRelayKind.Intercept || Kind == MissileRelayKind.BombIntercept;
         internal int Sender, Recipient;
         internal Guid Ticket;
         internal RelayWeaponId Interceptor, Target;
@@ -55,7 +57,7 @@ namespace SP2MissileOptimization
             {
                 writer.Write(Magic); writer.Write(Version); writer.Write((byte)Kind);
                 writer.Write(Sender); writer.Write(Recipient); writer.Write(Ticket.ToByteArray());
-                if (Kind == MissileRelayKind.Intercept)
+                if (IsIntercept)
                 {
                     Write(writer, Interceptor); Write(writer, Target);
                     Write(writer, Center); Write(writer, LocalOffset);
@@ -80,7 +82,7 @@ namespace SP2MissileOptimization
                     packet.Ticket == Guid.Empty) return false;
                 if (packet.Kind == MissileRelayKind.Probe || packet.Kind == MissileRelayKind.Ready)
                     return bytes.Count == HeaderSize;
-                if (packet.Kind != MissileRelayKind.Intercept || bytes.Count != InterceptSize) return false;
+                if (!packet.IsIntercept || bytes.Count != InterceptSize) return false;
                 packet.Interceptor = ReadWeapon(reader); packet.Target = ReadWeapon(reader);
                 packet.Center = ReadPoint(reader); packet.LocalOffset = ReadPoint(reader);
                 packet.Time = reader.ReadSingle(); packet.Scale = reader.ReadSingle();

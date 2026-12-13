@@ -20,7 +20,21 @@ namespace SP2MissileSmoke
         internal const float ExhaustBaseSpeed = 300.78f;
         internal const float ExhaustDeceleration = 2513.08f;
         internal const float GlowReferenceLengthMeters = 50.5f;
-        internal const float NozzleLightIntensity = 1500f;
+        internal const float NozzleLightIntensity = 1000f;
+
+        // URP's range fade uses distance squared times 1/range². Halve the previous
+        // coefficient independently of brightness so dimming the lamp keeps its reach.
+        internal const float NozzleLightDistanceCoefficient = 0.5f / 27000f;
+        internal const float NozzleLightRangeSquared = 1f / NozzleLightDistanceCoefficient;
+
+        internal static float NozzleSmokeEnergy(float distanceSq)
+        {
+            if (!(distanceSq < NozzleLightRangeSquared)) return 0f;
+            float fraction = distanceSq * NozzleLightDistanceCoefficient;
+            float fade = 1f - fraction * fraction;
+            // The finite near-field term keeps smoke at the emitter from blowing out.
+            return NozzleLightIntensity * fade * fade / (distanceSq + 48f);
+        }
 
         internal static float ResolveDiameter(float diameter) =>
             diameter > 0f && !float.IsInfinity(diameter) ? diameter : DefaultDiameter;

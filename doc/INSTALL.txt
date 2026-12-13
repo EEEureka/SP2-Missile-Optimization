@@ -8,6 +8,12 @@ SP2 Missile Optimization | Windows x64
 5. Start the game. Under Settings > Game, open Missile Optimization.
    Proportional navigation is enabled automatically. No hotkey is needed.
 
+In flight, press M to show or hide the inset. Rebind it in Controls under
+Other > Show / hide picture-in-picture. Use Left Shift + M or the
+inset's top-right button to swap views. Drag the title bar to move the inset
+and drag any edge or corner to resize it. Double-click a contact
+to observe it, and use a stock camera command to return to a native view.
+
 Use SP2 Gameplay Tweaks 0.4.64 or newer when running both mods.
 To uninstall, close the game and remove SP2MissileOptimization.dll.
 The shared BepInEx runtime can remain installed for other mods.

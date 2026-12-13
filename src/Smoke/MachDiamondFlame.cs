@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Assets.Scripts.Flight.Cameras;
 using Unity.Mathematics;
 using UnityEngine;
@@ -8,6 +9,7 @@ namespace SP2MissileSmoke
     internal sealed class MachDiamondFlame
     {
         private static Material _material;
+        private static readonly List<Material> DepthMaterials = new List<Material>();
         private static Texture2D _radialMask;
         private const int Layers = 3, Sides = 10, Stride = Sides + 1;
         private const int ExpansionShape = 0, WaverShape = 1, BandStartShape = 2, BandEndShape = 3;
@@ -31,7 +33,6 @@ namespace SP2MissileSmoke
                 if (shader == null || !shader.isSupported)
                 {
                     _shaderUnavailable = true;
-                    Debug.LogWarning("Missile Optimization could not load the exhaust flame shader. Using the game's default flame.");
                     return null;
                 }
                 _material = CreateMaterial(shader);
@@ -85,6 +86,27 @@ namespace SP2MissileSmoke
             float width = diameter * MachDiamondProfile.WidthMultiplier * pulse;
             flame.localScale = new Vector3(width, width, length);
             _renderer.enabled = true;
+            SmokePuffMesh.RegisterFlame(this);
+        }
+
+        internal bool Visible(Camera camera, Plane[] planes, out Vector3 center)
+        {
+            center = default;
+            if (_renderer == null || !_renderer.enabled || !_renderer.gameObject.activeInHierarchy ||
+                (camera.cullingMask & (1 << _renderer.gameObject.layer)) == 0) return false;
+            Bounds bounds = _renderer.bounds;
+            center = bounds.center;
+            return GeometryUtility.TestPlanesAABB(planes, bounds);
+        }
+
+        internal void SetDepthSlot(int slot)
+        {
+            while (DepthMaterials.Count <= slot)
+                DepthMaterials.Add(DepthMaterials.Count == 0 ? _material : new Material(_material) {
+                    renderQueue = SmokeLayerQuality.SmokeQueue(DepthMaterials.Count) + 1
+                });
+            if (_renderer.sharedMaterial != DepthMaterials[slot])
+                _renderer.sharedMaterial = DepthMaterials[slot];
         }
 
         internal void Hide()
@@ -94,6 +116,9 @@ namespace SP2MissileSmoke
 
         internal static void ReleaseResources()
         {
+            for (int i = 1; i < DepthMaterials.Count; i++)
+                Object.Destroy(DepthMaterials[i]);
+            DepthMaterials.Clear();
             for (int i = 0; i < Meshes.Length; i++)
             {
                 if (Meshes[i] != null) Object.Destroy(Meshes[i].Mesh);
@@ -109,7 +134,7 @@ namespace SP2MissileSmoke
         private static Material CreateMaterial(Shader shader)
         {
             var material = new Material(shader) {
-                name = "Mach diamond glow", renderQueue = (int)RenderQueue.Transparent + 5
+                name = "Mach diamond glow", renderQueue = SmokeLayerQuality.SmokeQueue(0) + 1
             };
             _radialMask = CreateRadialMask();
             material.SetTexture("_BaseMap", _radialMask);

@@ -16,7 +16,7 @@ namespace SP2MissileOptimization
 
         private static void Postfix(object __instance)
         {
-            WeaponRadarTargetRegistry.TryRegisterReleasedWeapon(__instance, true);
+            WeaponRadarTargetRegistry.TryRegisterReleasedWeapon(__instance, fromFireEvent: true);
         }
     }
 }

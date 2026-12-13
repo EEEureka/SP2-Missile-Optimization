@@ -31,6 +31,28 @@ namespace SP2MissileSmoke
             return h;
         }
 
+        private static void CheckNozzleLight()
+        {
+            const float oldRangeSq = 27000f;
+            float rangeSq = MissileSmokePreset.NozzleLightRangeSquared;
+            Check(MissileSmokePreset.NozzleLightIntensity == 1000f &&
+                math.abs(MissileSmokePreset.NozzleSmokeEnergy(0f) - 1000f / 48f) < .0001f,
+                "nozzle source intensity and near-field smoke contribution");
+            Check(math.abs(oldRangeSq / rangeSq - .5f) < .00001f &&
+                math.abs(MissileSmokePreset.NozzleSmokeEnergy(oldRangeSq) * (oldRangeSq + 48f) - 562.5f) < .001f,
+                "lamp and smoke should share half the previous distance coefficient");
+            float last = MissileSmokePreset.NozzleSmokeEnergy(0f);
+            for (int metres = 1; metres <= 232; metres++)
+            {
+                float energy = MissileSmokePreset.NozzleSmokeEnergy(metres * metres);
+                Check(energy > 0f && energy < last, "nozzle lighting must fade smoothly to the new edge");
+                last = energy;
+            }
+            Check(MissileSmokePreset.NozzleSmokeEnergy(rangeSq) == 0f &&
+                MissileSmokePreset.NozzleSmokeEnergy(233f * 233f) == 0f &&
+                MissileSmokePreset.NozzleSmokeEnergy(float.NaN) == 0f, "invalid or out-of-range samples stay dark");
+        }
+
         private static void CheckPlumeWidth()
         {
             var p = Profile();
@@ -170,6 +192,10 @@ namespace SP2MissileSmoke
             var ortho = new SmokePuffLayout.ViewportLimit(-0.25f, 30f, true);
             Check(ortho.MaxRadius(10f, 0.5f) == 2f && ortho.MaxRadius(500f, 0.5f) == 2f,
                 "orthographic limit depends on depth or projection sign");
+            Check(perspective.DiameterFraction(0.1f, 50f) == 0.005f &&
+                zoom.DiameterFraction(0.1f, 50f) == 0.02f, "zoom at fixed camera position changes viewport share");
+            Check(ortho.DiameterFraction(0.1f, 10f) == ortho.DiameterFraction(0.1f, 500f),
+                "orthographic puff share should ignore distance");
         }
 
         private static void CheckCameraBudget()
@@ -220,13 +246,327 @@ namespace SP2MissileSmoke
             }
         }
 
+        private static void CheckPausedRemoteNozzle()
+        {
+            var trail = Emit();
+            var tip = trail.Tip;
+            int count = trail.Sections.Count;
+            trail.ObservePausedNozzle(tip.Position);
+            Check(trail.HasTip && trail.Sections.Count == count, "An unchanged paused pose keeps the live tip");
+            float3 corrected = tip.Position + new float3(18f, 0f, 0f);
+            trail.ObservePausedNozzle(corrected);
+            trail.ObservePausedNozzle(corrected);
+            Check(!trail.HasTip && trail.Sections.Count == count + 1, "Pause correction closes the old strip once");
+            trail.Record(corrected, Aft, 0.02f, Profile(), 0f);
+            Check(trail.HasTip && trail.Tip.Strip != tip.Strip && trail.Sections.Count == count + 1 &&
+                math.distance(trail.Tip.Position, corrected) < 0.001f, "Resume starts at the corrected nozzle without filling the gap");
+        }
+
+        private static void CheckSmokeDepthOrder()
+        {
+            var order = new SmokeDepthOrder();
+            var random = new Unity.Mathematics.Random(329u);
+            float[] edgeCases = { 0f, -0f, float.NaN, float.PositiveInfinity, float.NegativeInfinity,
+                -12f, -1f, 8f, -12f, 8f, float.NaN };
+            foreach (int count in new[] { 0, 1, 11, 4097, 17, 2048 })
+            {
+                var depths = new float[count];
+                var expected = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    depths[i] = i < edgeCases.Length ? edgeCases[i] : random.NextInt(-90, 90);
+                    expected[i] = i;
+                    order.Add(i, depths[i]);
+                }
+                Array.Sort(expected, (a, b) => {
+                    int depth = depths[b].CompareTo(depths[a]);
+                    return depth != 0 ? depth : a.CompareTo(b);
+                });
+                order.Sort(count);
+                for (int i = 0; i < count; i++)
+                    Check(order[i] == expected[i], "smoke transparency order changed");
+            }
+        }
+
+        private static void CheckCrossingSmoke()
+        {
+            var merge = new SmokeDepthMerge();
+            var random = new Unity.Mathematics.Random(7251u);
+            void CheckOrder(float[][] depths, int direction)
+            {
+                var expected = new List<(float depth, int source, int index)>();
+                var streams = new SmokeDepthOrder[depths.Length];
+                for (int s = 0; s < depths.Length; s++)
+                {
+                    var order = streams[s] = new SmokeDepthOrder();
+                    for (int i = 0; i < depths[s].Length; i++)
+                    {
+                        float depth = direction * depths[s][i];
+                        expected.Add((depth, s, i));
+                        order.Add(i, depth);
+                    }
+                    order.Sort(depths[s].Length);
+                    merge.Add(order, depths[s].Length, s);
+                }
+                expected.Sort((a, b) => {
+                    int depth = b.depth.CompareTo(a.depth);
+                    if (depth != 0) return depth;
+                    return a.source == b.source ? a.index.CompareTo(b.index) : a.source.CompareTo(b.source);
+                });
+                int seen = 0;
+                while (merge.Next(out int s, out int rank))
+                {
+                    var item = expected[seen++];
+                    Check(item.source == s && item.index == streams[s][rank], "Crossing trail or flame sorted out of order");
+                }
+                Check(seen == expected.Count, "Lost a puff or flame during the depth merge");
+            }
+
+            // A bent trail crosses two flames. The last stream represents flame centers.
+            var crossing = new[] { new[] { 90f, 15f, 50f }, new[] { 55f, 70f, 20f }, new[] { 50f, 25f } };
+            CheckOrder(crossing, 1);
+            CheckOrder(crossing, -1);
+            var many = new float[31][];
+            for (int s = 0; s < many.Length; s++)
+            {
+                many[s] = new float[s == 30 ? 30 : s * 55];
+                for (int i = 0; i < many[s].Length; i++) many[s][i] = random.NextInt(-3000, 3000);
+            }
+            CheckOrder(many, 1);
+            CheckOrder(many, -1);
+            var partial = new SmokeDepthOrder();
+            partial.Add(0, 15f);
+            merge.Add(partial, 1, 3);
+            merge.Clear();
+            CheckOrder(new[] { Array.Empty<float>() }, 1);
+            Check(!SmokeLayerQuality.CanCompositeLast(120f, 50f) && !SmokeLayerQuality.CanCompositeLast(50f, 50f),
+                "Deferred smoke would hide a foreground flame");
+            Check(SmokeLayerQuality.CanCompositeLast(20f, 50f) &&
+                SmokeLayerQuality.CanCompositeLast(120f, float.PositiveInfinity), "Lost foreground smoke optimization");
+            for (int slot = 0; slot < SmokeLayerQuality.MaxFlameSlots; slot++)
+            {
+                int behind = SmokeLayerQuality.SmokeQueue(slot), flame = behind + 1;
+                int front = SmokeLayerQuality.SmokeQueue(slot + 1);
+                Check(3000 <= behind && flame < front && front < 4000, "Smoke and flame queues overlap");
+            }
+            Console.WriteLine("PASS crossing smoke, camera reversal, overlap with flame centers and late compositing");
+        }
+
+        private static void CheckSmokeFrustum()
+        {
+            var frustum = new SmokeFrustum();
+            var normals = new[] { new float3(1,0,1), new float3(-1,0,1), new float3(0,2,1),
+                new float3(0,-2,1), new float3(0,0,1), new float3(0,0,-1) };
+            float[] distances = { 0f, 0f, 0f, 0f, -1f, 100f };
+            for (int i = 0; i < normals.Length; i++)
+                frustum.SetPlane(i, normals[i], distances[i]);
+            Check(frustum.Intersects(float3.zero, new float3(1f)), "near plane tangent rejected");
+            Check(!frustum.Intersects(new float3(0, 0, 102), new float3(1f)), "far plane ignored");
+            var random = new Unity.Mathematics.Random(497u);
+            for (int i = 0; i < 4096; i++)
+            {
+                float3 center = random.NextInt3(-120, 121);
+                float3 extents = random.NextInt3(0, 25);
+                bool visible = true;
+                for (int plane = 0; plane < normals.Length; plane++)
+                {
+                    bool anyInside = false;
+                    for (int corner = 0; corner < 8; corner++)
+                    {
+                        float3 sign = new float3((corner & 1) == 0 ? -1 : 1, (corner & 2) == 0 ? -1 : 1,
+                            (corner & 4) == 0 ? -1 : 1);
+                        anyInside |= math.dot(center + sign * extents, normals[plane]) + distances[plane] >= 0f;
+                    }
+                    visible &= anyInside;
+                }
+                Check(frustum.Intersects(center, extents) == visible, "smoke box visibility changed");
+            }
+        }
+
+        private static void CheckLayeredSmoke()
+        {
+            Check(SmokeLoop.Columns == SmokeLoop.Frames + 1 && SmokeLoop.Rows == 4, "loop guard column lost");
+            Check(SmokeLoop.OpeningDetail(0f) == 0f && SmokeLoop.OpeningDetail(.035f) == 0f &&
+                SmokeLoop.OpeningDetail(.2f) == 1f && SmokeLoop.OpeningDetail(1f) == 1f,
+                "initial sprites must align first and regain full variation by 0.2 s");
+            foreach (float width in new[] { .16f, .447f, 1.5f })
+            foreach (float scale in new[] { 1f, 8f, 32f })
+            {
+                float initial = SmokeLoop.OpeningRadius(0f, 0f, width, scale);
+                float limit = SmokeLoop.OpeningRadius(.2f, 0f, width, scale);
+                Check(initial > 0f && initial <= width && limit <= width * scale, "opening outside size profile");
+                float previous = initial;
+                for (int ms = 1; ms <= 200; ms++)
+                {
+                    float radius = SmokeLoop.OpeningRadius(.001f * ms, ms * width, width, scale);
+                    Check(radius >= previous && radius <= limit, "opening shrank or overshot");
+                    previous = radius;
+                }
+                Check(SmokeLoop.OpeningRadius(0f, 10f * width * scale, width, scale) == limit &&
+                    SmokeLoop.OpeningRadius(.14f, 0f, width, scale) == limit, "time or distance ramp missing");
+                Check(scale == 1f ? initial == limit :
+                    SmokeLoop.OpeningRadius(.035f, 0f, width, scale) > .5f * (initial + limit),
+                    "slow opening or expansion enabled at unit scale");
+            }
+            for (int i = 0; i < 256; ++i)
+            {
+                bool veil = (i & 1) != 0;
+                var pattern = new SmokeLoop.Pattern(675u, i * .5f, veil, 10f);
+                var again = new SmokeLoop.Pattern(675u, i * .5f, veil, 10f);
+                Check(pattern.Variant == again.Variant && pattern.Phase == again.Phase &&
+                    pattern.MirrorX == again.MirrorX && pattern.MirrorY == again.MirrorY &&
+                    math.all(pattern.Scatter == again.Scatter), "loop appearance drifted across frames");
+                Check(veil ? pattern.Life >= .7f && pattern.Life <= .8f && !pattern.MirrorY :
+                    pattern.Life == 10f, "incorrect smoke layer lifetime or mirror");
+                float last = pattern.Frame(veil, 0f);
+                float travel = 0f, lastRadius = 0f;
+                for (int step = 1; step <= 200; step++)
+                {
+                    float age = step / 200f;
+                    float frame = pattern.Frame(veil, age);
+                    float delta = frame - last;
+                    if (delta < 0) delta += SmokeLoop.Frames;
+                    Check(frame >= 0f && frame < SmokeLoop.Frames && delta < 1f, "loop jumped or crossed rows");
+                    travel += delta;
+                    last = frame;
+                    float3 curve = SmokeLoop.Envelope(veil, age, age * pattern.Life);
+                    Check(math.all(curve >= 0f) && math.all(curve <= 1f) && curve.y >= lastRadius, "invalid smoke envelope");
+                    lastRadius = curve.y;
+                    if (step == 200) Check(curve.z == 0f, "layer did not fade out");
+                }
+                Check(math.abs(travel - pattern.Rate * SmokeLoop.Frames) < .001f, "wrong sequence playback rate");
+            }
+            var location = new float3(235, 31, -792);
+            float3 a = SmokeLoop.Offset(location, false, 1f, 3f);
+            float3 b = SmokeLoop.Offset(location + .01f, false, 1f, 3f);
+            Check(math.length(a) > .01f && math.length(a) < 3.001f && math.distance(a, b) < .1f,
+                "shared smoke distortion is discontinuous or excessive");
+            Check(math.all(SmokeLoop.Offset(location, true, 0f, 3f) == float3.zero), "zero turbulence moved smoke");
+            Check(SmokeLoop.Envelope(false, .02f, .6f).z == 1f, "gap before the long layer reaches full density");
+
+            foreach (int fps in new[] { 30, 60, 120 })
+            {
+                var history = Emit(fps, fps);
+                int delayed = 0;
+                foreach (var k in history.Sections)
+                {
+                    if (k.EmittedAt < SmokeLoop.LongStart) delayed++;
+                    Check(math.abs(k.EmittedAt + k.Age - 1f) < .0001f, "layer birth drift across frames");
+                }
+                Check(delayed > 0 && delayed < history.Sections.Count, "long layer did not start after short layer");
+                history.Record(new float3(9000f,0,0), Aft, 1f/fps, Profile(), 1f);
+                Check(history.Tip.EmittedAt == 0f && history.Tip.TrailDistance == 0f, "new strip carried old layer phase");
+            }
+        }
+
+        private static void CheckHistoryBatch(int workers)
+        {
+            const int count = 24;
+            var batch = new SmokeHistoryBatch(workers);
+            var serial = new SmokeTrailHistory[count];
+            var parallel = new SmokeTrailHistory[count];
+            for (int i = 0; i < count; i++)
+            {
+                serial[i] = Emit(240 + i);
+                parallel[i] = Emit(240 + i);
+            }
+            var profile = Profile();
+            var change = new SmokeAppearance(12f, 5f, 2.5f);
+            for (int frame = 1; frame <= 88; frame++)
+            {
+                float dt = frame == 10 ? 0f : (frame % 3 == 0 ? .14f : .018f);
+                if (frame == 25) change.Apply(ref profile);
+                for (int i = 0; i < count; i++)
+                {
+                    var a = serial[i];
+                    var b = parallel[i];
+                    if (frame == 25) { a.ApplyAppearance(change); b.ApplyAppearance(change); }
+                    if (frame == 33 && i % 2 == 0) { a.Break(); b.Break(); }
+                    if (dt == 0f) continue;
+                    if (a.Sections.Count != 0)
+                    {
+                        var wind = new float3(frame * .03f, i * .2f, -.7f);
+                        a.SetWind(0, wind);
+                        b.SetWind(0, wind);
+                    }
+                    a.Advance(dt, 12.01f, 1.01f);
+                    if (frame == 1 || i != 0) batch.Add(b);
+                }
+                if (frame == 1)
+                    Check(serial[0].Sections.Count * count >= 2048, "test requires a large batch");
+                if (dt != 0f) batch.Run(frame, dt, 12.01f, 1.01f);
+                for (int i = 0; i < count; i++)
+                {
+                    var a = serial[i];
+                    var b = parallel[i];
+                    if (dt != 0f)
+                    {
+                        // Also exercise a late arrival and a repeated update in the same frame.
+                        b.Advance(dt, 12.01f, 1.01f, frame);
+                        Check(b.AdvancedFrame == frame, "missing completion frame");
+                        if (frame < 33 || i % 2 != 0)
+                        {
+                            var tip = new float3(3600f + 15f * (frame + i), 180f, i * .1f);
+                            a.Record(tip, Aft, dt, profile, 12.01f);
+                            b.Record(tip, Aft, dt, profile, 12.01f);
+                        }
+                    }
+                    else Check(b.AdvancedFrame != frame, "history advanced during pause");
+                    Check(a.RenderCount == b.RenderCount, "batch changed point count");
+                    for (int j = 0; j < a.RenderCount; j++)
+                    {
+                        var x = a.RenderKnot(j);
+                        var y = b.RenderKnot(j);
+                        Check(x.Sequence == y.Sequence && x.Age == y.Age && x.Size == y.Size && x.Alpha == y.Alpha &&
+                            math.all(x.Position == y.Position) && math.all(x.TurbulenceOffset == y.TurbulenceOffset),
+                            "batch changed trail history");
+                    }
+                }
+            }
+            Check(parallel[0].Sections.Count == 0, "expired trail stayed in batch");
+        }
+
+        private static void CheckGradient(float3 point)
+        {
+            noise.snoise(point, out float3 expected);
+            var actual = SmokeGradient.At(point);
+            if (!math.all(math.asuint(expected) == math.asuint(actual)))
+                throw new Exception($"Smoke gradient mismatch at {point}: {actual} vs {expected}");
+        }
+
+        private static void CheckGradientField()
+        {
+            var rng = new Unity.Mathematics.Random(71259u);
+            for (int i = -600; i <= 600; i++)
+            {
+                CheckGradient(new float3(i, i, i));
+                CheckGradient(new float3(-i, i, 0));
+                CheckGradient(new float3(i / 6f, 0, i / 6f));
+            }
+            for (int i = 0; i < 100000; i++)
+                CheckGradient(rng.NextFloat3(-1f, 1f) * (i % 2 == 0 ? 25000f : 12f));
+        }
+
         public static void Main(string[] args)
         {
+            CheckGradientField();
+            Console.WriteLine("PASS smoke gradient bitwise equivalence at 103603 positions");
+            CheckHistoryBatch(1);
+            CheckHistoryBatch(8);
+            Console.WriteLine("PASS serial and parallel histories, frame guards, pause, wind, live changes and expiry");
+            CheckLayeredSmoke();
+            Console.WriteLine("PASS layered smoke timing, loop interpolation, distortion and strip resets");
+            CheckSmokeDepthOrder();
+            CheckCrossingSmoke();
+            CheckSmokeFrustum();
             CheckHotExhaust();
+            CheckNozzleLight();
+            Console.WriteLine("PASS nozzle intensity, distance fade and smoke cutoff");
             CheckCameraBudget();
             CheckViewportLimit();
             CheckPuffDensity();
             CheckFarSmokeLod();
+            CheckFormingSmokeLod();
             CheckPuffAgeThinning();
             CheckPlumeWidth();
             CheckFreeDrift();
@@ -236,8 +576,11 @@ namespace SP2MissileSmoke
             CheckThrustLinkedExhaust();
             CheckImmediateAmbientMotion();
             CheckAsynchronousNozzleSamples();
+            CheckPausedRemoteNozzle();
             CheckTwoStageExpansion();
+            CheckExpansionUnits();
             CheckAppearanceChanges();
+            Console.WriteLine("PASS doubled smoke expansion units, opening width, LOD and live appearance changes");
             CheckMachDiamondProfile();
             if (args.Length > 0) WriteNozzleTransitionCsv(args[0]);
             var sampleTrail = Emit();
@@ -293,7 +636,7 @@ namespace SP2MissileSmoke
             var fast = Emit(120, 120);
             Check(math.abs(slow.Sections.Count-fast.Sections.Count) <= 1 &&
                 math.distance(slow.Sections[0].Position,fast.Sections[0].Position) < 0.02f, "frame rate changed path");
-            Console.WriteLine("PASS smoke expansion, vector nozzle emission, ambient motion, strip LOD, burnout, capacity and Mach diamond profile");
+            Console.WriteLine("PASS smoke expansion, vector nozzle emission, ambient motion, strip LOD, burnout, capacity, paused remote pose corrections and Mach diamond profile");
         }
 
         private static void CheckHotExhaust()
@@ -392,20 +735,56 @@ namespace SP2MissileSmoke
         }
 
 
+        private static void CheckExpansionUnits()
+        {
+            var profile = Profile();
+            profile.Width = 2f;
+            profile.EmitterScale = .75f;
+            const float start = 1.5f, stop = .2f;
+            SmokeAppearance.Default.Apply(ref profile);
+            Check(profile.FirstStageScale == MissileSmokePreset.FirstStageScale * 2f &&
+                profile.ExpansionRate == MissileSmokePreset.ExpansionRate * 2f, "default slider conversion missing");
+
+            foreach (float first in new[] { 1f, 1.25f, 16f, 32f })
+            foreach (float second in new[] { 0f, 1f, 16.25f, 40f })
+            {
+                var saved = new SmokeAppearance(first, second, 10f);
+                saved.Apply(ref profile);
+                saved.Apply(ref profile);
+                float end = start * (2f * first);
+                Check(saved.FirstStageScale == first && saved.ExpansionRate == second &&
+                    profile.WidthAt(0f, stop) == start && profile.WidthAt(stop, stop) == end,
+                    "stage 1 must double the end multiplier exactly once without scaling the initial width");
+                float growth = start * (2f * second) * SmokeProfile.ExpansionTime(1.94f);
+                Check(math.abs(profile.WidthAt(stop + 2f, stop) - (end + growth)) < .0001f &&
+                    math.abs(profile.WidthAt(1.94f) - (start + growth)) < .0001f,
+                    "stage 2 must double the growth rate with or without a first stage");
+                float opening = SmokeLoop.OpeningRadius(.14f, 0f, profile.NozzleWidth, profile.FirstStageScale);
+                Check(math.abs(opening - (.6f * start + .52f * (end - start))) < .0001f,
+                    "short smoke opening used a different stage multiplier");
+                var tip = new SmokeTrailHistory.Knot { Profile = profile, ExhaustStopAge = stop };
+                float lod = end * SmokePuffLayout.PuffRadiusFraction(SmokePuffLayout.TextureAge(stop, 10f));
+                Check(SmokePuffLayout.LodRadiusFloor(in tip, in tip) == lod,
+                    "forming smoke LOD lost the effective stage 1 width");
+            }
+        }
+
         private static void CheckAppearanceChanges()
         {
             var trail = Emit(120);
             int originalCount = trail.Sections.Count;
             var last = trail.Sections[originalCount - 1];
             var tip = trail.Tip;
+            trail.SetNozzleGuide(tip.Position, Aft, 1f);
             trail.ApplyAppearance(new SmokeAppearance(10f, 2.5f, 1f));
 
             Check(trail.Sections.Count > 0 && trail.Sections.Count < originalCount,
                 "reducing lifetime did not remove only expired smoke");
-            foreach (var knot in trail.Sections)
+            for (int i = 0; i < trail.RenderCount; i++)
             {
-                Check(knot.Age < 1f && knot.Profile.Lifetime == 1f && knot.Profile.FirstStageScale == 10f &&
-                    knot.Profile.ExpansionRate == 2.5f && knot.Size == knot.Profile.WidthAt(knot.Age, knot.ExhaustStopAge),
+                var knot = trail.RenderKnot(i);
+                Check(knot.Age < 1f && knot.Profile.Lifetime == 1f && knot.Profile.FirstStageScale == 20f &&
+                    knot.Profile.ExpansionRate == 5f && knot.Size == knot.Profile.WidthAt(knot.Age, knot.ExhaustStopAge),
                     "live knots kept old appearance settings");
             }
             var updatedLast = trail.Sections[trail.Sections.Count - 1];
@@ -818,6 +1197,45 @@ namespace SP2MissileSmoke
                 "retiring old smoke shifted the visible grid");
         }
 
+        private static void CheckFormingSmokeLod()
+        {
+            var profile = Profile(20f);
+            profile.FirstStageScale = 32f;
+            profile.ExhaustBaseSpeed = 100f;
+            profile.ExhaustDeceleration = 500f;
+            var trail = new SmokeTrailHistory(18);
+            trail.Record(float3.zero, Aft, 0.01f, profile, 0f);
+            var tip = trail.Tip;
+            float Radius(SmokeTrailHistory.Knot knot) => knot.Size * SmokePuffLayout.PuffRadiusFraction(
+                SmokePuffLayout.TextureAge(knot.Age, knot.Profile.Lifetime));
+            var grown = tip;
+            grown.Advance(tip.ExhaustStopAge, 0f, 0f);
+            float reference = Radius(grown);
+            float lod = SmokePuffLayout.LodRadiusFloor(in tip, in tip);
+            Check(lod == reference && tip.Size == profile.NozzleWidth, "LOD must anticipate expansion without enlarging the tip");
+
+            const float threshold = 0.02f;
+            var view = new SmokePuffLayout.ViewportLimit(1f, 0f, false);
+            float depth = reference / (1.6f * threshold);
+            float Far(float radius, float z) => SmokePuffLayout.FarWeight(view.DiameterFraction(radius, z), threshold);
+            Check(Far(Radius(tip), depth) == 1f && Far(0.77f * lod, depth) == 0f,
+                "even small newborn variants should stay detailed when the expanded puff is close");
+            Check(Far(1.21f * lod, depth * 10f) == 1f, "genuinely distant newborn puffs should stay soft");
+            Check(SmokePuffLayout.LodRadiusFloor(in grown, in tip) == reference,
+                "a mixed-age span must retain its forming endpoint");
+            var puff = tip;
+            puff.Advance(tip.ExhaustStopAge - 0.0001f, 0f, 0f);
+            Check(SmokePuffLayout.LodRadiusFloor(in puff, in puff) == reference &&
+                SmokePuffLayout.LodRadiusFloor(in grown, in grown) == 0f,
+                "switching to actual size must be continuous at the end of the first stage");
+            puff.Advance(1f, 0f, 0f);
+            Check(SmokePuffLayout.LodRadiusFloor(in puff, in puff) == 0f && Radius(puff) > reference,
+                "mature smoke should follow its current size");
+            tip.ExhaustStopAge = 0f;
+            Check(SmokePuffLayout.LodRadiusFloor(in tip, in tip) == 0f,
+                "a disabled first stage must not create a fictitious LOD radius");
+        }
+
         private static void CheckFarSmokeLod()
         {
             float previous = 0f;
@@ -829,14 +1247,22 @@ namespace SP2MissileSmoke
             }
             Check(previous == 1f && SmokePuffLayout.ScreenCoverage(3f) == 1f &&
                 SmokePuffLayout.ScreenCoverage(0f) == 0f, "resolved or zero-width smoke coverage changed");
-            Check(SmokePuffLayout.FarWeight(1.5f, 0.2f, 11f, 1f) == 1f, "distant side view should use the baked strip");
-            Check(SmokePuffLayout.FarWeight(4.3f, 0.2f, 11f, 1f) == 0f &&
-                SmokePuffLayout.FarWeight(1.5f, 0.86f, 11f, 1f) == 0f &&
-                SmokePuffLayout.FarWeight(1.5f, 0.2f, 11f, 0.8f) == 0f,
-                "close, end-on or sharply curved smoke lost its puff geometry");
-            Check(SmokePuffLayout.FarWeight(0.02f, 1f, 0f, 0.5f) == 1f &&
-                SmokePuffLayout.FarWeight(0.24f, 0.99f, 50f, 0.85f) == 1f,
-                "thin smoke must cover the projected span even end-on or turning");
+            float threshold = 0.01f * SmokePuffLayout.DefaultLodPercent;
+            Check(SmokePuffLayout.FarWeight(0.85f * threshold, threshold) == 1f &&
+                SmokePuffLayout.FarWeight(1.15f * threshold, threshold) == 0f, "LOD band endpoints");
+            float fromMain = SmokePuffLayout.FarWeight(6.48f / 1080f, threshold);
+            float fromInset = SmokePuffLayout.FarWeight(1.62f / 270f, threshold);
+            Check(math.abs(fromMain - fromInset) < 0.0001f && math.abs(fromMain - 0.5f) < 0.0001f,
+                "same viewport share must give the same mix in full screen and PiP");
+            previous = 1f;
+            for (int i = 1; i <= 100; i++)
+            {
+                float far = SmokePuffLayout.FarWeight(threshold * (0.85f + 0.003f * i), threshold);
+                Check(far <= previous && previous - far < 0.016f, "LOD must change smoothly as a puff grows");
+                previous = far;
+            }
+            Check(SmokePuffLayout.FarWeight(threshold, threshold * 2f) == 1f &&
+                SmokePuffLayout.FarWeight(threshold, threshold * 0.5f) == 0f, "configured threshold moves both representations");
             Check(SmokePuffLayout.DrawRadiusFloor(0.01f) >= 2.5f &&
                 SmokePuffLayout.DrawRadiusFloor(3f) == SmokePuffLayout.MinDrawRadiusPixels,
                 "wide-angle smoke footprint or resolved detail changed");
@@ -846,8 +1272,6 @@ namespace SP2MissileSmoke
             float floor = SmokePuffLayout.DrawRadiusFloor(0.05f);
             float distant = SmokePuffLayout.StripDrawRadius(0.05f, 1f, floor, 0.1f);
             Check(distant >= floor && distant <= floor * 1.2f, "unresolved smoke exceeded its narrow footprint");
-            float blend = SmokePuffLayout.FarWeight(3.2f, 0.2f, 11f, 1f);
-            Check(blend > 0.4f && blend < 0.6f, "LOD transition must blend");
             Check(SmokePuffLayout.StripMaterialWidth(2.2f, 0f) == 0.96f &&
                 SmokePuffLayout.StripMaterialWidth(14f, 0f) > 1.28f &&
                 SmokePuffLayout.StripMaterialWidth(14f, 0.2f) < SmokePuffLayout.StripMaterialWidth(14f, 1f) &&

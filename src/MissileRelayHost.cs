@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using Assets.Scripts;
+using Assets.Scripts.Craft.Parts;
 using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
 using Assets.Scripts.Flight;
-using Assets.Scripts.Flight.WorldObjects.Combat.Targets;
+using Assets.Scripts.Flight.Combat;
+using Assets.Scripts.Flight.Explosions;
 using Assets.Scripts.Multiplayer;
 using FishNet.Connection;
 using UnityEngine;
@@ -27,7 +29,7 @@ namespace SP2MissileOptimization
 
         private sealed class WeaponTrack
         {
-            internal MissileScript Missile;
+            internal IWeapon Weapon;
             internal readonly MissilePositionHistory Path = new MissilePositionHistory();
         }
 
@@ -37,7 +39,8 @@ namespace SP2MissileOptimization
             internal RelayBlastKey Key;
             internal float ArrivedAt, Force, Radius, Core;
             internal bool Ready, Used;
-            internal List<MissileScript> AlreadyHit;
+            internal ExplosiveForceScript EffectSource;
+            internal List<IWeapon> AlreadyHit;
         }
 
         private readonly Dictionary<int, Peer> _peers = new Dictionary<int, Peer>();
@@ -48,10 +51,11 @@ namespace SP2MissileOptimization
         private readonly Dictionary<RelayBlastKey, NativeBlast> _blasts = new Dictionary<RelayBlastKey, NativeBlast>();
         private readonly Dictionary<RelayBlastKey, MissileRelayPacket> _pending = new Dictionary<RelayBlastKey, MissileRelayPacket>();
         private readonly List<RelayBlastKey> _expired = new List<RelayBlastKey>();
+        private readonly List<ParticleSystem> _effectSystems = new List<ParticleSystem>();
+        private ParticleSystem.Particle[] _effectParticles;
         private FlightSceneNetworkScript _network;
         private float _scanAt, _lastPhysicsTime;
         private int _localId = -1;
-        private bool _warned;
 
         private void Awake()
         {
@@ -158,6 +162,7 @@ namespace SP2MissileOptimization
                     peer.Support.Confirm(packet.Ticket, now);
                     break;
                 case MissileRelayKind.Intercept:
+                case MissileRelayKind.BombIntercept:
                     if (peer.Support.Accept(packet.Ticket, now) && _pending.Count < EventLimit &&
                         MissileRelayRules.IsCurrent(_network.PhysicsTime, packet.Time))
                     {
@@ -176,34 +181,32 @@ namespace SP2MissileOptimization
             {
                 _network.SendTargetRpc(RelayType, new ArraySegment<byte>(packet.Encode()), peer.Connection);
             }
-            catch (Exception error)
+            catch (Exception)
             {
                 // A disconnect can race the send. The native explosion always goes through.
-                if (!_warned) Debug.LogWarning("Missile Optimization relay unavailable: " + error.GetType().Name);
-                _warned = true;
             }
         }
 
-        internal void Observe(MissileScript missile)
+        internal void Observe(IWeapon weapon)
         {
-            if (_network == null || _localId < 0 || !TryIdentify(missile, out var id)) return;
+            if (_network == null || _localId < 0 || !TryIdentify(weapon, out var id, out var part)) return;
             float time = _network.PhysicsTime;
-            if (!_weapons.TryGetValue(id, out var track) || !ReferenceEquals(track.Missile, missile))
+            if (!_weapons.TryGetValue(id, out var track) || !ReferenceEquals(track.Weapon, weapon))
             {
-                if (_weapons.Count >= WeaponLimit) return;
-                _weapons[id] = track = new WeaponTrack { Missile = missile };
+                if (track == null && _weapons.Count >= WeaponLimit) return;
+                _weapons[id] = track = new WeaponTrack { Weapon = weapon };
             }
-            var position = missile.PartScript.Body.RigidBody.position;
+            var position = part.Body.RigidBody.position;
             track.Path.Add(time, Point(Utility.ConvertFloatingOriginToAbsolutePosition(position)));
         }
 
         internal void NotifyIntercept(FlightSceneNetworkScript network, CreateExplosionInfo info,
-            MissileScript interceptor, EnemyWeaponMissileTarget target)
+            MissileScript interceptor, IWeapon target)
         {
             if (network != _network || _localId < 0 || info?.ExplosionPrefabName != MissileExplosion ||
                 info.AttackerPlayerId != _localId ||
-                !TryIdentify(interceptor, out var source, allowDetonated: true) || source.Player != _localId ||
-                !TryIdentify(target.Missile, out var destination) || destination.Player == _localId ||
+                !TryIdentify(interceptor, out var source, out _, allowDetonated: true) || source.Player != _localId ||
+                !TryIdentify(target, out var destination, out var targetPart) || destination.Player == _localId ||
                 !_peers.TryGetValue(destination.Player, out var peer)) return;
             Guid ticket = peer.Support.SendTicket(Time.unscaledTime);
             if (ticket == Guid.Empty) return;
@@ -211,9 +214,10 @@ namespace SP2MissileOptimization
             // Keep the stock center for event correlation and encode the separate
             // blast offset in the target's axes, without applying part scale.
             Vector3 center = info.GlobalPosition.ToVector3();
-            var anchor = target.Missile.PartScript.transform;
+            var anchor = targetPart.transform;
             Vector3 offset = center - Utility.ConvertFloatingOriginToAbsolutePosition(anchor.position);
-            Send(peer, new MissileRelayPacket { Kind = MissileRelayKind.Intercept, Sender = _localId,
+            var kind = target is BombScript ? MissileRelayKind.BombIntercept : MissileRelayKind.Intercept;
+            Send(peer, new MissileRelayPacket { Kind = kind, Sender = _localId,
                 Recipient = destination.Player, Ticket = ticket, Interceptor = source, Target = destination,
                 Center = Point(center), LocalOffset = Point(anchor.InverseTransformDirection(offset)),
                 Time = _network.PhysicsTime, Scale = info.ExplosionScale });
@@ -254,25 +258,19 @@ namespace SP2MissileOptimization
                 if (!_blasts.TryGetValue(entry.Key, out var blast) ||
                     Time.unscaledTime - blast.ArrivedAt > MissileRelayRules.EventLife) continue;
                 if (blast.Used) { _expired.Add(entry.Key); continue; }
-                if (!_weapons.TryGetValue(packet.Target, out var target) || !IsLocalLiveTarget(target.Missile, packet.Target))
+                if (!_weapons.TryGetValue(packet.Target, out var target) ||
+                    !IsLocalLiveTarget(target.Weapon, packet, out var part))
                 {
-                    _expired.Add(entry.Key);
-                    continue;
-                }
-                if (blast.AlreadyHit?.Contains(target.Missile) == true)
-                {
-                    blast.Used = true;
                     _expired.Add(entry.Key);
                     continue;
                 }
                 // History confirms the two weapons were near the same native explosion.
                 // It is not used to place the directed blast or measure its damage.
                 float evidenceRadius = Mathf.Max(6f, blast.Radius);
-                if (!_weapons.TryGetValue(packet.Interceptor, out var source) ||
+                if (!_weapons.TryGetValue(packet.Interceptor, out var source) || !(source.Weapon is MissileScript) ||
                     !source.Path.PassedNear(packet.Time, packet.Center, evidenceRadius) ||
                     !target.Path.PassedNear(packet.Time, packet.Center, evidenceRadius)) continue;
 
-                var part = target.Missile.PartScript;
                 var offset = packet.LocalOffset;
                 Vector3 currentOffset = part.transform.TransformDirection(new Vector3(offset.X, offset.Y, offset.Z));
                 // The directed center is part.transform.position + currentOffset.
@@ -281,11 +279,40 @@ namespace SP2MissileOptimization
                 float force = MissileRelayRules.BlastForce(blast.Force, blast.Radius, blast.Core, distance);
                 blast.Used = true;
                 _expired.Add(entry.Key);
-                if (force <= 0f) continue;
+                if (!(force > 0f)) continue;
+                // Both contact types share one visual correction. A native hit can
+                // still need that correction, but must never be processed twice.
+                MoveContactEffect(blast.EffectSource, part.transform.position + currentOffset);
+                if (blast.AlreadyHit?.Contains(target.Weapon) == true) continue;
                 var direction = distance > 0.001f ? -currentOffset / distance : Vector3.up;
-                FiredMissileExplosionDamagePatch.ApplyBlastForce(part, target.Missile, force, direction, packet.Sender);
+                FiredMissileExplosionDamagePatch.ApplyBlastForce(part, target.Weapon, force, direction, packet.Sender);
             }
             foreach (var key in _expired) _pending.Remove(key);
+        }
+
+        // Only move the matched prefab after the native event. World-space particles
+        // already emitted before the packet arrived do not follow their transform.
+        private void MoveContactEffect(ExplosiveForceScript source, Vector3 center)
+        {
+            if (source == null || !Point(center).IsFinite) return;
+            var effect = source.GetComponentInParent<MissileExplosionScript>();
+            if (effect == null || !effect.isActiveAndEnabled || effect.ExplosiveForce != source) return;
+            var delta = center - effect.transform.position;
+            if (delta.sqrMagnitude < 0.000001f) return;
+            effect.transform.position = center;
+            effect.GetComponentsInChildren(false, _effectSystems);
+            foreach (var system in _effectSystems)
+            {
+                if (system == null || system.main.simulationSpace != ParticleSystemSimulationSpace.World) continue;
+                int count = system.particleCount;
+                if (count <= 0) continue;
+                if (_effectParticles == null || _effectParticles.Length < count)
+                    _effectParticles = new ParticleSystem.Particle[count];
+                count = system.GetParticles(_effectParticles);
+                for (int i = 0; i < count; i++) _effectParticles[i].position += delta;
+                system.SetParticles(_effectParticles, count);
+            }
+            _effectSystems.Clear();
         }
 
         private void CleanBlasts(float now)
@@ -304,17 +331,35 @@ namespace SP2MissileOptimization
             foreach (var key in _staleWeapons) _weapons.Remove(key);
         }
 
-        private static bool IsLocalLiveTarget(MissileScript missile, RelayWeaponId key) =>
-            TryIdentify(missile, out var actual) && actual.Equals(key) && missile.Fired && !missile.PartScript.Aircraft.RemoteAircraft;
+        private static bool IsLocalLiveTarget(IWeapon weapon, MissileRelayPacket packet, out PartScript part)
+        {
+            if (!TryIdentify(weapon, out var actual, out part) || !actual.Equals(packet.Target) ||
+                part.Aircraft.RemoteAircraft) return false;
+            if (packet.Kind == MissileRelayKind.BombIntercept)
+                return weapon is BombScript bomb && bomb.Fired;
+            return weapon is MissileScript missile && missile.Fired;
+        }
 
-        private static bool TryIdentify(MissileScript missile, out RelayWeaponId id, bool allowDetonated = false)
+        private static bool TryIdentify(IWeapon weapon, out RelayWeaponId id, out PartScript part,
+            bool allowDetonated = false)
         {
             id = default;
-            if (missile == null || (!allowDetonated && missile.Detonated) || !missile.Launched) return false;
-            var part = missile.PartScript;
-            var body = part?.Body;
-            var network = part?.Aircraft?.NetworkAircraft as NetworkAircraftScript;
-            if (part == null || body == null || body.RigidBody == null || network == null ||
+            part = null;
+            if (weapon is MissileScript missile && missile != null)
+            {
+                part = missile.PartScript;
+                if (part == null || (!allowDetonated && missile.Detonated) || !missile.Launched) return false;
+            }
+            else if (weapon is BombScript bomb && bomb != null)
+            {
+                part = bomb.PartScript;
+                if (part == null || bomb.IsDestroyed || bomb.Detonated || !bomb.Launched ||
+                    (!bomb.Fired && part.Aircraft?.RemoteAircraft != true)) return false;
+            }
+            else return false;
+            var body = part.Body;
+            var network = part.Aircraft?.NetworkAircraft as NetworkAircraftScript;
+            if (body == null || body.RigidBody == null || network == null ||
                 !part.gameObject.activeInHierarchy || part.Part == null) return false;
             id = new RelayWeaponId(network.PlayerId, network.NetworkSpawnId, part.Part.Id, body.Id);
             return true;

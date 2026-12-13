@@ -14,11 +14,12 @@ namespace SP2MissileSmoke
         private const string Section = "MissileSmoke";
         private readonly ConfigFile _config;
         private readonly ConfigEntry<bool> _customFlame;
-        private readonly ConfigEntry<float> _turbulence, _firstStage, _secondStage, _lifetime;
+        private readonly ConfigEntry<float> _turbulence, _firstStage, _secondStage, _lifetime, _lodPercent;
 
         internal static MissileVisualSettings Instance { get; private set; }
         internal bool CustomFlame => _customFlame.Value;
         internal float Turbulence => Read(_turbulence);
+        internal float LodThreshold => Read(_lodPercent) * 0.01f;
         internal SmokeAppearance Appearance => new SmokeAppearance(Read(_firstStage), Read(_secondStage), Read(_lifetime));
 
         private BoolSetting FlameToggle { get; set; }
@@ -26,6 +27,7 @@ namespace SP2MissileSmoke
         private NumericSetting<float> FirstStageSlider { get; set; }
         private NumericSetting<float> SecondStageSlider { get; set; }
         private NumericSetting<float> LifetimeSlider { get; set; }
+        private NumericSetting<float> LodSlider { get; set; }
 
         private MissileVisualSettings(ConfigFile config) : base(Plugin.PluginName)
         {
@@ -34,10 +36,12 @@ namespace SP2MissileSmoke
                 "Use the Mach diamond exhaust flame. Turn off to use the game's default flame.");
             _turbulence = Bind("Turbulence", MissileSmokePreset.Turbulence, 0f, 40f, "Additional turbulence speed for smoke puffs, in meters per second.");
             _firstStage = Bind("FirstStageScale", MissileSmokePreset.FirstStageScale, 1f, 32f,
-                "Smoke puff width at the end of stage 1, as a multiple of its width at the nozzle.");
+                "Each unit sets two initial puff widths at the end of stage 1.");
             _secondStage = Bind("ExpansionRate", MissileSmokePreset.ExpansionRate, 0f, 40f,
-                "Base growth rate during stage 2, measured in initial puff widths per second.");
+                "Each unit adds two initial puff widths per second to the base growth rate in stage 2.");
             _lifetime = Bind("LifetimeSeconds", MissileSmokePreset.LifetimeSeconds, 1f, 60f, "Maximum lifetime of a smoke puff, in seconds.");
+            _lodPercent = Bind("LodViewportPercent", SmokePuffLayout.DefaultLodPercent, 0.05f, 5f,
+                "Smoke puff diameter as a percentage of viewport height at the transition to soft distant smoke.");
             Expanded = true;
         }
 
@@ -53,6 +57,7 @@ namespace SP2MissileSmoke
             FirstStageSlider = Slider("Stage 1 Scale", _firstStage, 0.25f, "×", 2);
             SecondStageSlider = Slider("Stage 2 Growth Rate", _secondStage, 0.25f, "×/s", 3);
             LifetimeSlider = Slider("Smoke Lifetime", _lifetime, 0.5f, " s", 4);
+            LodSlider = Slider("Smoke LOD Threshold", _lodPercent, 0.05f, "%", 5);
         }
 
         public override void RaiseSettingsChangedEvent()
@@ -66,6 +71,7 @@ namespace SP2MissileSmoke
                 _firstStage.Value = FirstStageSlider.Value;
                 _secondStage.Value = SecondStageSlider.Value;
                 _lifetime.Value = LifetimeSlider.Value;
+                _lodPercent.Value = LodSlider.Value;
                 _config.Save();
                 HasUnsavedChanges = false;
             }

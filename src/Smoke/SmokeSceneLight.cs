@@ -46,9 +46,15 @@ namespace SP2MissileSmoke
 
         internal Color32 Tint(float3 baseRgb, float3 position, float heat, float alpha)
         {
+            float illumination = HasNozzleLights ? MissileNozzleLights.Sample(position) : 0f;
+            return Tint(baseRgb, illumination, heat, alpha);
+        }
+
+        internal Color32 Tint(float3 baseRgb, float illumination, float heat, float alpha)
+        {
             if (HasNozzleLights)
             {
-                baseRgb += MissileNozzleLights.Sample(position) * new float3(1.55f, 0.94f, 0.48f);
+                baseRgb += illumination * new float3(1.55f, 0.94f, 0.48f);
                 if (!UseHdr)
                     baseRgb = math.saturate(baseRgb);
             }

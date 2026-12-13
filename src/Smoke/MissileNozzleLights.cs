@@ -7,10 +7,7 @@ namespace SP2MissileSmoke
 {
     internal static class MissileNozzleLights
     {
-        // Cull only once the unattenuated inverse-square contribution is faint.
-        private const float FadeIlluminance = 1f / 18f;
-        private const float RangeSquared = MissileSmokePreset.NozzleLightIntensity / FadeIlluminance;
-        private static readonly float FadeDistance = math.sqrt(RangeSquared);
+        private static readonly float FadeDistance = math.sqrt(MissileSmokePreset.NozzleLightRangeSquared);
         private static readonly float InverseCellSize = 1f / FadeDistance;
         private static readonly List<Light> Active = new List<Light>();
         private static readonly Dictionary<int3, int> Cells = new Dictionary<int3, int>();
@@ -96,15 +93,15 @@ namespace SP2MissileSmoke
             if (!Cells.TryGetValue(CellAt(position), out int index))
                 return 0f;
             float energy = 0f;
-            for (; index >= 0; index = Samples[index].Next)
+            while (index >= 0)
             {
-                float distanceSq = math.distancesq(position, Samples[index].Position);
-                if (!(distanceSq < RangeSquared))
-                    continue;
-                // Match URP's smooth falloff at the range edge, with a finite near-field term for smoke.
-                float rangeFraction = distanceSq / RangeSquared;
-                float fade = 1f - rangeFraction * rangeFraction;
-                energy += MissileSmokePreset.NozzleLightIntensity * fade * fade / (distanceSq + 48f);
+                var sample = Samples[index];
+                index = sample.Next;
+                float x = position.x - sample.Position.x;
+                float y = position.y - sample.Position.y;
+                float z = position.z - sample.Position.z;
+                float distanceSq = x*x + y*y + z*z;
+                energy += MissileSmokePreset.NozzleSmokeEnergy(distanceSq);
             }
             return energy / (1f + energy);
         }

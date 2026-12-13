@@ -26,17 +26,12 @@ namespace SP2MissileSmoke
 
         private static Mesh _unitQuad;
         private static Material _instanceMaterial;
-        private static bool _reportedInstanceError;
         private bool _useInstances;
         private PuffInstance[] _instances = Array.Empty<PuffInstance>();
-        private PuffInstance[] _reducedInstances = Array.Empty<PuffInstance>();
-        private GraphicsBuffer _instanceBuffer;
-        private GraphicsBuffer _reducedBuffer;
-        private MaterialPropertyBlock _reducedProperties;
-        private int _instanceCount, _reducedCount;
-        private float _reducedCoverage;
+        private float[] _reductionArea = Array.Empty<float>();
+        private float _nearestGlow;
 
-        private bool TryDrawInstances(Camera camera, SmokeSceneLight light)
+        private bool BeginInstances(Camera camera, SmokeSceneLight light)
         {
             if (!_useInstances)
                 return false;
@@ -53,52 +48,26 @@ namespace SP2MissileSmoke
                     _instanceMaterial.EnableKeyword("PROCEDURAL_INSTANCING_ON");
                 }
 
-                Transform view = camera.transform;
-                bool routeReduced = MissileSmokeLayer.CanQueue(camera, _render.layer, _instanceMaterial);
-                Bounds bounds = PackInstances(view.right, view.up, light, routeReduced);
-                if (_reducedCount > 0)
-                {
-                    if (_reducedProperties == null)
-                        _reducedProperties = new MaterialPropertyBlock();
-                    light.BindColor(_reducedProperties);
-                    _reducedProperties.SetVector("_SoftParticleFadeParams", new Vector4(0f, 1f, 0f, 0f));
-                    UploadInstances(ref _reducedBuffer, _reducedProperties, _reducedInstances, _reducedCount);
-                }
-                if (_instanceCount > 0)
-                {
-                    UploadInstances(ref _instanceBuffer, _render.matProps, _instances, _instanceCount);
-                    var render = _render;
-                    render.material = _instanceMaterial;
-                    render.camera = camera;
-                    render.worldBounds = bounds;
-                    Graphics.RenderMeshPrimitives(in render, _unitQuad, 0, _instanceCount);
-                }
-                if (_reducedCount > 0)
-                    MissileSmokeLayer.Queue(camera, _unitQuad, _instanceMaterial, _reducedProperties,
-                        _reducedBuffer, _reducedCount, _reducedCoverage, bounds.center);
-                return true;
+                return MissileSmokeLayer.CanQueue(camera, _render.layer, _instanceMaterial);
             }
-            catch (Exception error)
+            catch (Exception)
             {
-                _useInstances = false;
-                // Only these instance bindings and the current depth fade belong to this block.
-                _render.matProps.Clear();
-                light.BindColor(_render.matProps);
-                _render.matProps.SetVector("_SoftParticleFadeParams", light.HasSceneDepth ? new Vector4(0f, 1f, 0f, 0f) : Vector4.zero);
-                _instanceBuffer?.Dispose();
-                _instanceBuffer = null;
-                _reducedBuffer?.Dispose();
-                _reducedBuffer = null;
-                if (!_reportedInstanceError)
-                {
-                    _reportedInstanceError = true;
-                    Debug.LogWarning("SP2 Missile Smoke is using the CPU smoke mesh for this trail. " + error.Message);
-                }
+                DisableInstances(light);
                 return false;
             }
         }
 
-        private static void UploadInstances(ref GraphicsBuffer buffer, MaterialPropertyBlock properties,
+        private void DisableInstances(SmokeSceneLight light)
+        {
+            _useInstances = false;
+            // Only these instance bindings and the current depth fade belong to this block.
+            _render.matProps.Clear();
+            if (_layered) BindAtlas(_render.matProps);
+            light.BindColor(_render.matProps);
+            _render.matProps.SetVector("_SoftParticleFadeParams", light.HasSceneDepth ? new Vector4(0f, 1f, 0f, 0f) : Vector4.zero);
+        }
+
+        private void UploadInstances(ref GraphicsBuffer buffer, MaterialPropertyBlock properties,
             PuffInstance[] instances, int count)
         {
             if (buffer == null || buffer.count < count)
@@ -106,58 +75,66 @@ namespace SP2MissileSmoke
                 var replacement = new GraphicsBuffer(GraphicsBuffer.Target.Structured, math.ceilpow2(count), PuffInstance.Stride);
                 buffer?.Dispose();
                 buffer = replacement;
-                properties.SetBuffer(ParticleProperties.Instances, buffer);
-                properties.SetVector(ParticleProperties.Sheet, new Vector4(1f, Frames, 1f / Frames, 1f / Rows));
-                properties.SetFloat(ParticleProperties.MeshColors, 0f);
             }
+            // A slot can change atlases or move from the deferred pass to a native draw.
+            properties.SetBuffer(ParticleProperties.Instances, buffer);
+            BindAtlas(properties);
+            properties.SetFloat(ParticleProperties.MeshColors, 0f);
             buffer.SetData(instances, 0, 0, count);
         }
 
         private Bounds PackInstances(float3 right, float3 up, SmokeSceneLight light, bool routeReduced)
         {
             if (_billboards.Count > _instances.Length)
+            {
                 _instances = new PuffInstance[math.ceilpow2(_billboards.Count)];
+                _reductionArea = new float[_instances.Length];
+            }
             float3 lower = new float3(float.PositiveInfinity);
             float3 upper = new float3(float.NegativeInfinity);
             float3 normal = math.cross(right, up);
             float3 baseRgb = light.BaseRgb;
-            SmokeSceneLight ambient = light;
-            ambient.HasNozzleLights = false;
-            Color32 unlit = ambient.Tint(baseRgb, float3.zero, 0f, 1f);
-            _instanceCount = _reducedCount = 0;
-            _reducedCoverage = 0f;
+            Color32 unlit = light.Tint(baseRgb, 0f, 0f, 1f);
+            _nearestGlow = float.PositiveInfinity;
             for (int i = 0; i < _billboards.Count; i++)
             {
-                Billboard puff = _billboards[i];
+                Billboard puff = _billboards[_depthOrder[i]];
                 math.sincos(puff.Rotation, out float sin, out float cos);
                 float3 across = puff.HalfWidth * (right * cos + up * sin);
                 float3 vertical = puff.Radius * (up * cos - right * sin);
+                if (puff.MirrorX) across = -across;
+                if (puff.MirrorY) vertical = -vertical;
                 float3 extent = math.abs(across) + math.abs(vertical);
                 lower = math.min(lower, puff.Center - extent);
                 upper = math.max(upper, puff.Center + extent);
+                float illumination = light.HasNozzleLights ? MissileNozzleLights.Sample(puff.Center) : 0f;
+                Color32 tint = unlit;
+                if (illumination > 0f || puff.Heat > 0f)
+                    tint = light.Tint(baseRgb, illumination, puff.Heat, puff.Alpha);
+                else
+                    tint.a = (byte)(math.saturate(puff.Alpha) * 255f);
                 var instance = new PuffInstance {
                     Across = across, Up = vertical, Normal = normal, Center = puff.Center,
-                    Color = light.Tint(baseRgb, puff.Center, puff.Heat, puff.Alpha),
+                    Color = tint,
                     // The native flipbook numbers rows from the top of the atlas.
-                    Frame = (Rows - 1 - puff.Variant) * Frames + (Frames - 1) * puff.Age
+                    Frame = _layered
+                        ? (SmokeLoop.Rows - 1 - puff.Variant) * SmokeLoop.Columns + puff.LoopFrame
+                        : (Rows - 1 - puff.Variant) * Frames + (Frames - 1) * puff.Age
                 };
-                if (routeReduced && puff.Age >= SmokeLayerQuality.MinimumTextureAge && puff.Heat <= 0f &&
-                    puff.Variant < Variants && instance.Color.r == unlit.r &&
-                    instance.Color.g == unlit.g && instance.Color.b == unlit.b)
+                // Keep the rank in the original stream until all visible trails have been prepared.
+                _instances[i] = instance;
+                _reductionArea[i] = 0f;
+                if (tint.a == 0) continue;
+                if (puff.Heat > 0f || tint.r != unlit.r || tint.g != unlit.g || tint.b != unlit.b)
+                    _nearestGlow = math.min(_nearestGlow, puff.Depth);
+                else if (routeReduced && puff.Age >= SmokeLayerQuality.MinimumTextureAge && puff.Variant < FirstStrip)
                 {
                     float depth = puff.Depth - _eyeDepth;
                     float scale = _orthographic ? _projectionPixels : _projectionPixels / math.max(0.1f, depth);
                     float diameter = 2f * scale * math.min(puff.HalfWidth, puff.Radius);
                     if (depth > 0f && diameter >= SmokeLayerQuality.MinimumDiameterPixels)
-                    {
-                        if (_reducedCount == _reducedInstances.Length)
-                            Array.Resize(ref _reducedInstances, math.max(64, _reducedCount * 2));
-                        _reducedInstances[_reducedCount++] = instance;
-                        _reducedCoverage += diameter * (2f * scale * math.max(puff.HalfWidth, puff.Radius));
-                        continue;
-                    }
+                        _reductionArea[i] = diameter * (2f * scale * math.max(puff.HalfWidth, puff.Radius));
                 }
-                _instances[_instanceCount++] = instance;
             }
             var bounds = new Bounds();
             bounds.SetMinMax(lower, upper);
@@ -187,7 +164,6 @@ namespace SP2MissileSmoke
                 UnityEngine.Object.Destroy(_instanceMaterial);
             _unitQuad = null;
             _instanceMaterial = null;
-            _reportedInstanceError = false;
         }
     }
 }

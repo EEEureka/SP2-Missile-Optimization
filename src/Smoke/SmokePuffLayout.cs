@@ -11,6 +11,7 @@ namespace SP2MissileSmoke
         internal const int SectionBudget = 1200;
         internal const float MaxFarSpanPixels = 16f;
         internal const float FarBlockLength = 32f;
+        internal const float DefaultLodPercent = 0.6f;
 
         internal readonly struct ViewportLimit
         {
@@ -27,6 +28,10 @@ namespace SP2MissileSmoke
             // Both the puff and the viewport are measured in half sizes.
             internal float MaxRadius(float sortDepth, float maxParticleSize) =>
                 maxParticleSize * (_orthoHalfHeight + _halfHeightPerMeter * math.max(0f, sortDepth - _eyeDepth));
+
+            // Projected diameter / viewport height. Target resolution and render scale cancel.
+            internal float DiameterFraction(float radius, float sortDepth) =>
+                radius / (_orthoHalfHeight + _halfHeightPerMeter * math.max(0.1f, sortDepth - _eyeDepth));
         }
 
         internal static float Spacing(float radius, float pixelsPerMeter, float stretch, float density) =>
@@ -48,7 +53,23 @@ namespace SP2MissileSmoke
         internal static float DrawRadiusFloor(float radiusPixels) =>
             math.lerp(2.5f, MinDrawRadiusPixels, math.smoothstep(0.75f, 2.2f, radiusPixels));
 
+        internal static float TextureAge(float seconds, float life) =>
+            math.saturate(seconds / math.max(0.1f, math.min(11f, 0.75f * life)));
+
         internal static float PuffRadiusFraction(float age) => 0.29f + 0.35f * math.sqrt(age);
+
+        // Use the first expansion's final puff size for LOD only. Keep the actual
+        // radius for geometry, spacing, coverage and opacity throughout the expansion.
+        internal static float LodRadiusFloor(in SmokeTrailHistory.Knot a, in SmokeTrailHistory.Knot b) =>
+            math.max(FirstStageRadius(in a), FirstStageRadius(in b));
+
+        private static float FirstStageRadius(in SmokeTrailHistory.Knot knot)
+        {
+            if (knot.Age >= knot.ExhaustStopAge) return 0f;
+            float end = math.min(knot.ExhaustStopAge, knot.Profile.Lifetime);
+            float width = knot.Profile.WidthAt(end, knot.ExhaustStopAge);
+            return width * PuffRadiusFraction(TextureAge(end, knot.Profile.Lifetime));
+        }
 
         internal static float PuffAlphaScale(float age) => 0.46f - 0.27f * age;
 
@@ -101,14 +122,8 @@ namespace SP2MissileSmoke
         internal static float StripMaterialOpacity(float radiusPixels, float age) =>
             1f - math.smoothstep(3.4f, 8f, radiusPixels) * math.lerp(0.19f, 0.065f, age);
 
-        internal static float FarWeight(float radiusPixels, float endOn, float lengthPixels, float tangentDot)
-        {
-            float sideView = (1f - math.smoothstep(2.2f, 4.2f, radiusPixels))
-                * (1f - math.smoothstep(0.58f, 0.82f, endOn))
-                * (1f - math.smoothstep(MaxFarSpanPixels, 22f, lengthPixels))
-                * math.smoothstep(0.93f, 0.99f, tangentDot);
-            return math.lerp(1f, sideView, math.smoothstep(0.75f, 1.5f, radiusPixels));
-        }
+        internal static float FarWeight(float diameterFraction, float threshold) =>
+            1f - math.smoothstep(0.85f * threshold, 1.15f * threshold, diameterFraction);
 
         internal static float ChordErrorPixels(float2 point, float2 chord, float pixelsPerMeter)
         {

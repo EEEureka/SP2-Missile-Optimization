@@ -2,7 +2,7 @@
 
 [English](../README.md)
 
-适用于 Windows x64 版《SimplePlanes 2》的独立 BepInEx 插件，提供新版导弹羽流和尾烟、比例导引，以及离架导弹和炸弹的目标登记。插件基于 **SimplePlanes 2 0.7.10.102** 构建。
+适用于 Windows x64 版《SimplePlanes 2》的独立 BepInEx 插件，提供画中画海图、新版导弹羽流和尾烟、比例导引，以及离架导弹和炸弹的目标登记。插件基于 **SimplePlanes 2 0.7.10.102（Steam 公开分支，构建 26596325）** 构建。
 
 ![夜间发射时，尾焰照亮了附近的烟雾](media/night-launch.png)
 
@@ -19,14 +19,28 @@
 
 ## 游戏内用法
 
+在游戏场景中，按 **M** 显示或隐藏画中画。在游戏原生快捷键设置的 **Other（其他）** 中，可以给「显示 / 隐藏画中画」改键。按 **左 Shift + M** 或点小窗右上角的「切换」可交换主副画面。拖动标题栏移动小窗，拖动任一边或角调整大小。
+
+进入飞行内编辑器时，全屏海图和画中画都会隐藏，鼠标交还编辑器。回到同一飞行场景后恢复之前的布局。用 **M** 手动隐藏的画中画会保持隐藏。
+
+本机跟踪或锁定其他玩家时，手动和自动模式都保留原有声望。对方仍会收到游戏原有提示。伤害和阵营变更仍按游戏原有规则处理。
+
+全屏海图右下角的 **交战设置** 可独立勾选敌对玩家、敌对导弹、中立玩家和中立导弹。新安装默认只勾选敌对导弹。升级会保留原有范围，切换手动或自动模式不会重置勾选。
+
+左键选中雷达目标，双击进入观察视角，使用原版相机键退出观察。选好武器和齐射数量后，右键有效目标即可按原版条件发射。距离标签始终从本机量到目标，包含高度差。
+
+全屏海图右上角显示游戏时间。单机可暂停、继续或切换慢速、正常和快速，联机只显示时间。底栏蓝色 ⓘ 悬停约 0.2 秒显示该组信息，移开收起。橙色表示当前选择，浅蓝色表示正在查看。条目较多时，可在列表上滚动或点击两侧箭头翻页。
+
+导弹首次接触水面时可产生水柱。尾烟统一使用新版分层效果，旧版切换设置不再生效。烟团的近远景阈值表示烟团直径占当前视窗高度的百分比，初始值为 **0.6%**。
+
 打开 **设置 → 游戏 → Missile Optimization**，调整后点击 **应用**。
 
 | 设置 | 效果 |
 | --- | --- |
 | **Mach Diamond Flame** | 使用新版或原版尾焰。两种模式都可使用下方的烟雾设置。 |
 | **Smoke Turbulence** | 烟团额外的乱流速度，单位为米/秒。设为 0 时仍受原生风场影响。 |
-| **Stage 1 Scale** | 第一阶段结束时，烟团宽度相对于起始宽度的倍率。 |
-| **Stage 2 Growth Rate** | 第二阶段每秒增加多少倍起始宽度。 |
+| **Stage 1 Scale** | 第一阶段结束时，每单位对应两倍起始宽度。默认值 16 对应 32 倍。 |
+| **Stage 2 Growth Rate** | 第二阶段每单位对应每秒两个起始宽度的基础增长率。默认值 16.25 对应每秒 32.5 倍。 |
 | **Smoke Lifetime** | 烟团的最长存留时间。 |
 
 安装即启用比例导引，不需要开关或快捷键。插件不占用 **F10**，也不改变游戏原有的自毁按键。
@@ -36,11 +50,13 @@
 ## Windows x64 安装
 
 1. 关闭 SimplePlanes 2。
-2. 在仓库的 **Releases** 页下载 `SP2-Missile-Optimization-v1.4.9-win-x64.zip`，用 `SHA256SUMS.txt` 核对文件。
+2. 在 [Releases](https://github.com/EEEureka/SP2-Missile-Optimization/releases/tag/v1.5.0) 页下载 `SP2-Missile-Optimization-v1.5.0-win-x64.zip`，用 `SHA256SUMS.txt` 核对文件。
 3. 解压到含 `SimplePlanes 2.exe` 的游戏目录。包内附 [BepInEx 5.4.23.5 Mono x64](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5)。
 4. 如果装过独立尾烟插件，从 `BepInEx/plugins` 移除旧的 `SP2MissileSmoke.dll`。打开游戏后可在设置中确认插件出现。
 
 **已有 BepInEx 或只升级插件。** 只替换 ZIP 内的 `BepInEx/plugins/SP2MissileOptimization.dll`，原有运行库和配置会保留。
+
+**更新提示。** 发布版默认从 GitHub 检查新版本。在主菜单打开 **News**，滚动到底部即可查看提示。如需关闭，进入 **设置 → 游戏 → Plugin Updates**，取消勾选 **Plugin Update Notices**。
 
 **和通用插件一起使用。** 建议使用 **SP2 Gameplay Tweaks 0.4.64 或更新版本**，由导弹优化补丁接管飞行中导弹的两处爆炸伤害挂接。如果旧版通用插件仍在处理某项功能，导弹优化补丁会跳过对应的重复挂接。
 
@@ -51,8 +67,10 @@
 需要 Windows PowerShell、已装 BepInEx 5 Mono 的 SimplePlanes 2 游戏目录，以及 Roslyn C# 编译器。
 
 ```powershell
-.\build.ps1 -GameDir '<含 SimplePlanes 2.exe 的目录>' -Csc '<Roslyn csc.exe 的路径>'
+.\build.ps1 -GameDir '<含 SimplePlanes 2.exe 的目录>' -Csc '<Roslyn csc.exe 的路径>' -ReleaseVersion '<完整发布版本>'
 .\package.ps1
 ```
+
+预发行版本在 `-ReleaseVersion` 中保留完整后缀。省略参数时，构建会读取干净工作树当前提交的发布标签。无法确定完整版本的开发构建标为 `dev`，用于本地测试并跳过更新检查。
 
 编译产物是 `bin/SP2MissileOptimization.dll`。打包环节先核验固定版本的 BepInEx 上游 ZIP，再将发行 ZIP 和校验文件写到 `release/`。已有上游压缩包可用 `-BepInExArchive` 指定。安装包不含游戏程序集或游戏资产。 [第三方声明](../THIRD_PARTY_NOTICES.md)

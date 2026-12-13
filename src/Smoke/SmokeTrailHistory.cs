@@ -5,6 +5,8 @@ namespace SP2MissileSmoke
 {
     internal readonly struct SmokeAppearance
     {
+        // Saved values stay in slider units. Only the simulation profile uses nozzle widths.
+        private const float WidthsPerUnit = 2f;
         internal static readonly SmokeAppearance Default = new SmokeAppearance(
             MissileSmokePreset.FirstStageScale, MissileSmokePreset.ExpansionRate, MissileSmokePreset.LifetimeSeconds);
 
@@ -22,8 +24,8 @@ namespace SP2MissileSmoke
 
         internal void Apply(ref SmokeProfile profile)
         {
-            profile.FirstStageScale = FirstStageScale;
-            profile.ExpansionRate = ExpansionRate;
+            profile.FirstStageScale = FirstStageScale * WidthsPerUnit;
+            profile.ExpansionRate = ExpansionRate * WidthsPerUnit;
             profile.Lifetime = Lifetime;
         }
     }
@@ -93,7 +95,7 @@ namespace SP2MissileSmoke
             internal float3 Origin, Tangent, Wind, WindOffset, Position, Pull;
             internal float3 ExhaustVelocity, TurbulenceOffset, MaterialAxis;
             internal float Age, Phase, Size, Alpha, Seed, ExhaustStopAge;
-            internal float TrailDistance;
+            internal float TrailDistance, EmittedAt;
             internal int Strip;
             internal uint Sequence;
             internal SmokeProfile Profile;
@@ -165,13 +167,14 @@ namespace SP2MissileSmoke
         internal IReadOnlyList<Knot> Sections => _knots;
         private readonly uint _seed;
         private float3 _lastNozzle, _lastTangent, _lastExhaustDirection, _lastNozzleVelocity, _materialAxis;
-        private float _distance, _eddyCoordinate, _untilKnot, _heldSeconds;
+        private float _distance, _eddyCoordinate, _untilKnot, _heldSeconds, _stripAge;
         private int _strip;
         private uint _nextSequence;
         private bool _recording;
         private bool _hasNozzleGuide;
         private Knot _nozzleGuide, _nozzleAnchor;
         internal bool HasTip { get; private set; }
+        internal int AdvancedFrame { get; private set; } = -1;
         internal Knot Tip { get; private set; }
         internal int RenderCount => _knots.Count + (HasTip ? (_hasNozzleGuide ? 2 : 1) : 0);
 
@@ -199,6 +202,14 @@ namespace SP2MissileSmoke
             _nozzleGuide.Position += aft * length;
             _nozzleAnchor.Sequence++;
             _nozzleAnchor.TrailDistance += length;
+        }
+
+        private const float NozzlePositionTolerance = 0.002f;
+
+        internal void ObservePausedNozzle(float3 position)
+        {
+            if (_recording && math.distancesq(position, _lastNozzle) > NozzlePositionTolerance * NozzlePositionTolerance)
+                Break();
         }
 
         internal void Break()
@@ -234,7 +245,7 @@ namespace SP2MissileSmoke
                 math.dot(_lastExhaustDirection, exhaustDirection) < 0.9994f;
             // Physics and render updates need not arrive together. While a moving nozzle's
             // pose repeats, retain the interval for the next distinct pose.
-            if (_recording && hasExhaust && !nozzleTurned && length <= 0.002f && math.lengthsq(referenceVelocity) > 1f &&
+            if (_recording && hasExhaust && !nozzleTurned && length <= NozzlePositionTolerance && math.lengthsq(referenceVelocity) > 1f &&
                 _heldSeconds + dt <= 0.12f)
             {
                 _heldSeconds += dt;
@@ -246,6 +257,7 @@ namespace SP2MissileSmoke
             {
                 Break();
                 _strip++;
+                _stripAge = 0f;
                 _distance = 0f;
                 _eddyCoordinate = 0f;
                 _lastNozzle = nozzle;
@@ -300,11 +312,13 @@ namespace SP2MissileSmoke
                 float3 jet = InitialExhaustVelocity(velocity, direction, exhaustSpeed, profile.AlignExhaustToNozzle);
                 Knot knot = MakeKnot(math.lerp(_lastNozzle, nozzle, fraction), tangent, spanDistance * fraction,
                     profile, jet);
+                knot.EmittedAt += step;
                 knot.Advance(dt - step, turbulence, windScale);
                 Append(knot);
             }
             _untilKnot = step - dt;
             float3 tipJet = InitialExhaustVelocity(emitterVelocity, exhaustDirection, exhaustSpeed, profile.AlignExhaustToNozzle);
+            _stripAge += dt;
             Tip = MakeKnot(nozzle, tangent, spanDistance, profile, tipJet);
             HasTip = true;
             _distance += spanDistance;
@@ -352,7 +366,7 @@ namespace SP2MissileSmoke
                 Origin = origin, Position = origin, Tangent = tangent, Strip = _strip, Sequence = _nextSequence, Profile = profile,
                 ExhaustVelocity = exhaustVelocity, MaterialAxis = _materialAxis,
                 ExhaustStopAge = stopAge,
-                TrailDistance = dist, FlowCoordinate = coord, FlowSeed = salt, Pull = pull, Phase = phase,
+                TrailDistance = dist, EmittedAt = _stripAge, FlowCoordinate = coord, FlowSeed = salt, Pull = pull, Phase = phase,
                 Wind = _knots.Count > 0 ? _knots[_knots.Count - 1].Wind : float3.zero,
                 Size = profile.NozzleWidth, Alpha = profile.Density,
                 Seed = (math.hash(new uint2(math.asuint(dist), salt)) >> 8) * (1f / 16777216f)
@@ -440,11 +454,22 @@ namespace SP2MissileSmoke
                 appearance.Apply(ref tip.Profile);
                 tip.RefreshAppearance();
                 Tip = tip;
+                if (_hasNozzleGuide)
+                {
+                    appearance.Apply(ref _nozzleAnchor.Profile);
+                    appearance.Apply(ref _nozzleGuide.Profile);
+                    _nozzleAnchor.RefreshAppearance();
+                    _nozzleGuide.RefreshAppearance();
+                }
             }
         }
 
-        internal void Advance(float dt, float turbulence, float windScale)
+        internal void Advance(float dt, float turbulence, float windScale, int frame = -1) =>
+            AdvanceForFrame(frame, dt, turbulence, windScale);
+
+        internal void AdvanceForFrame(int frame, float dt, float turbulence, float windScale)
         {
+            if (frame >= 0 && AdvancedFrame == frame) return;
             int live = 0;
             for (int i = 0; i < _knots.Count; i++)
             {
@@ -456,6 +481,7 @@ namespace SP2MissileSmoke
             }
             if (live < _knots.Count)
                 _knots.RemoveRange(live, _knots.Count - live);
+            AdvancedFrame = frame;
         }
     }
 }

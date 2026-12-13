@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -32,10 +31,9 @@ namespace SP2MissileSmoke
             internal MaterialPropertyBlock Properties;
             internal GraphicsBuffer Buffer;
             internal int Count;
-            internal float DistanceSquared;
         }
 
-        internal static void Install(Harmony harmony, ManualLogSource log)
+        internal static void Install(Harmony harmony)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
                 !SystemInfo.IsFormatSupported(LayerFormat, GraphicsFormatUsage.Render) ||
@@ -51,9 +49,9 @@ namespace SP2MissileSmoke
                     AccessTools.DeclaredMethod(typeof(MissileSmokeLayer), nameof(EnqueuePass))));
                 _pass = new SmokePass();
             }
-            catch (Exception error)
+            catch (Exception)
             {
-                log.LogWarning("Reduced-resolution missile smoke is unavailable. " + error.Message);
+                // The standard smoke renderer remains available.
             }
         }
 
@@ -84,13 +82,12 @@ namespace SP2MissileSmoke
             return _camera == camera;
         }
 
-        internal static void Queue(Camera camera, Mesh mesh, Material material, MaterialPropertyBlock properties,
-            GraphicsBuffer buffer, int count, float coverage, Vector3 center)
+        internal static void Queue(Mesh mesh, Material material, MaterialPropertyBlock properties,
+            GraphicsBuffer buffer, int count, float coverage)
         {
             _coverage += coverage;
             Batches.Add(new Batch {
-                Mesh = mesh, Material = material, Properties = properties, Buffer = buffer, Count = count,
-                DistanceSquared = (center - camera.transform.position).sqrMagnitude
+                Mesh = mesh, Material = material, Properties = properties, Buffer = buffer, Count = count
             });
         }
 
@@ -218,7 +215,6 @@ namespace SP2MissileSmoke
                     if (reduce)
                         sceneDepth = waterDepth;
                 }
-                Batches.Sort((a, b) => b.DistanceSquared.CompareTo(a.DistanceSquared));
 
                 var target = color;
                 if (reduce)

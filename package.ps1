@@ -4,16 +4,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$version = [regex]::Match(
-    (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'src/Plugin.cs') -Raw),
-    'PluginVersion = "(\d+\.\d+\.\d+)"'
-).Groups[1].Value
-if (-not $version) {
-    throw 'Could not find the plugin version in src/Plugin.cs.'
-}
 $dll = Join-Path $PSScriptRoot 'bin/SP2MissileOptimization.dll'
 if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) {
     throw 'Run build.ps1 before packaging the plugin.'
+}
+$version = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+    throw 'Build the plugin with its complete release version before packaging.'
 }
 
 $runtimeVersion = '5.4.23.5'
