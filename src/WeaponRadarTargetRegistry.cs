@@ -274,14 +274,18 @@ namespace SP2MissileOptimization
         }
     }
 
-    internal sealed class RadarMissileTarget : EnemyWeaponMissileTarget
+    internal sealed class RadarMissileTarget : EnemyWeaponMissileTarget, Map.ILaunchOwner
     {
+        // A pilot may eject or change craft while the missile is still tracked.
+        public FlightScenePlayer LaunchPlayer { get; }
+
         internal RadarMissileTarget(MissileScript missile)
             : base(missile)
         {
             var part = missile.PartScript.Part;
             Name = WeaponTargetLabel.Format("Missile", missile.CustomName, part?.Name, part?.PartType?.Name);
             TeamId = missile.PartScript.Aircraft.TeamId;
+            LaunchPlayer = missile.PartScript.Aircraft.Player;
         }
 
         public override TargetType TargetType

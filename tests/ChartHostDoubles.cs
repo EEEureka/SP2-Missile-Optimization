@@ -115,6 +115,8 @@ namespace UnityEngine
     internal static class GUI
     {
         internal static int depth;
+        internal static void BeginGroup(Rect bounds) { }
+        internal static void EndGroup() { }
         internal static Texture LastDraw;
         internal static void DrawTexture(Rect bounds, Texture texture, ScaleMode mode = default) { LastDraw = texture; }
         internal static void Box(Rect bounds, string label) { }
@@ -156,6 +158,7 @@ namespace UnityEngine
     }
 }
 namespace UnityEngine.UI { internal class GraphicRaycaster { } internal class Image { internal Color color; } }
+namespace Assets.Scripts.UI { internal class UserInterface { public bool IsTextInputFocused { get; set; } } }
 namespace Rewired { internal enum ControllerType { Mouse, Keyboard, Joystick, Custom } }
 namespace Assets.Scripts.Input
 {
@@ -255,6 +258,7 @@ namespace Assets.Scripts.Flight.Cameras
         public virtual void UpdateCursor() { }
     }
     internal class InteractiveCameraController : CameraController { }
+    internal class TargetingPodCameraController : CameraController { }
     internal class OrbitCameraController : InteractiveCameraController
     {
         private readonly Func<Transform> _focus;
@@ -345,6 +349,18 @@ namespace Assets.Scripts.Flight.Combat
 namespace SP2MissileOptimization.Map
 {
     internal static class ChartInsetBinding { internal static bool Pressed; }
+    // The Unity canvas reports hits in bottom-left screen coordinates.
+    internal sealed class ChartLayer
+    {
+        internal Rect Panel, Popup;
+        internal bool Active { get; private set; }
+        internal int Paints, Finishes;
+        internal void Sync(RectTransform anchor) => Active = anchor != null;
+        internal bool HitsMap(Vector2 point) => !Active || (!Panel.Contains(point) && !Popup.Contains(point));
+        internal void BeginPaint() { if (Active) Paints++; }
+        internal void EndPaint() { if (Active) Finishes++; }
+        internal void Dispose() => Active = false;
+    }
     internal sealed class TacticalChart : IDisposable
     {
         internal float UiScale { get; set; } = 1f;
@@ -359,10 +375,17 @@ namespace SP2MissileOptimization.Map
         }
         internal void Refresh() { }
         internal void CancelPan() { }
-        internal bool InsetUnderPointer, MenuOpen;
+        internal bool InsetUnderPointer, OverlayOpen, ChatTyping, ChatUnderPointer;
+        internal void CloseChat() => ChatTyping = ChatUnderPointer = false;
+        internal void BlurChat() => ChatTyping = false;
+        internal static void ReleaseChatControl() { }
+        internal void LayoutChat(Rect area) { }
+        internal void DrawChatOverlay() { }
+        internal Rect FlightInset, LastMap;
+        internal RectTransform FlightMenuAnchor;
         internal Rect MapArea(Vector2 screen) => new Rect(0, 28, screen.x, screen.y - 74);
         internal void DrawOverlay() { }
-        internal void Draw(Rect area, bool compact) { Maps++; }
+        internal void Draw(Rect area, bool compact) { Maps++; LastMap = area; }
         internal void DrawInsetContacts(Rect area, Camera camera) { }
         internal void DrawInsetFrame(Rect area, bool flight) { Frames++; }
         public void Dispose() { }

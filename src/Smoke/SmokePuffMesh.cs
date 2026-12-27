@@ -69,11 +69,11 @@ namespace SP2MissileSmoke
 
         private struct Billboard
         {
-            internal float3 Center;
+            internal float3 Center, ColumnOffset;
             internal float HalfWidth, Radius, Age, Alpha, Rotation, Depth, Heat;
             internal int Variant;
             internal float LoopFrame;
-            internal bool MirrorX, MirrorY;
+            internal bool MirrorX, MirrorY, Mist;
         }
 
         private SmokePuffMesh(RenderParams render, bool flipbook, bool layered)
@@ -118,6 +118,7 @@ namespace SP2MissileSmoke
                 Materials.Add(render.material, material);
             }
             render.material = material;
+            if (render.matProps == null) render.matProps = new MaterialPropertyBlock();
             return new SmokePuffMesh(render, flipbook, layered);
         }
 
@@ -220,11 +221,14 @@ namespace SP2MissileSmoke
         {
             if (history.RenderCount == 0)
                 return;
+            _contrailAtlas = SmokeAtlas.Contrail;
             _distortion = (MissileVisualSettings.Instance?.Turbulence ?? MissileSmokePreset.Turbulence) /
                 MissileSmokePreset.Turbulence;
             CaptureView(camera, renderScale);
+            _sunlit = Contrail && PrepareContrailLight(light);
             _heat.Update(history, glowLength);
-            light.UseHdr = _flipbook && (_heat.IsHot || light.HasNozzleLights);
+            // A distant launch must not change the quantization of unlit IceClouds sprites.
+            light.UseHdr = _flipbook && (Contrail || _heat.IsHot || light.HasNozzleLights);
             if (_flipbook)
                 light.BindColor(_render.matProps);
             _origin = origin;
@@ -242,7 +246,11 @@ namespace SP2MissileSmoke
         {
             if (_history == null)
                 return;
-            if (_layered)
+            if (Contrail)
+            {
+                BuildContrailPuffs();
+            }
+            else if (_layered)
             {
                 BuildLayeredPuffs();
             }
@@ -639,10 +647,13 @@ namespace SP2MissileSmoke
             mesh.SetVertices(_vertices);
             mesh.SetColors(_colors);
             mesh.SetUVs(0, _uv);
+            if (_sunlit) mesh.SetUVs(2, _sections);
             if (_flipbook)
                 mesh.SetUVs(1, _blend);
             mesh.SetTriangles(_indices, 0);
             var render = _render;
+            render.matProps.SetTexture(_flipbook ? "_BaseMap" : "_MainTex", SheetTexture);
+            if (_sunlit) BindContrailLight(render.matProps);
             render.material = material;
             render.camera = _camera;
             render.worldBounds = mesh.bounds;
@@ -652,12 +663,15 @@ namespace SP2MissileSmoke
         private void BuildVertices(float3 right, float3 up, SmokeSceneLight light, List<PuffRef> items, int first, int count)
         {
             _vertices.Clear();
+            _sections?.Clear();
+            if (_sunlit && _sections == null) _sections = new List<Vector3>(4 * count);
             _colors.Clear();
             _uv.Clear();
             _blend.Clear();
             _indices.Clear();
             float3 baseRgb = light.BaseRgb;
             int columns = SheetColumns, rows = SheetRows;
+            float inset = SheetInset;
             for (int index = first; index < first + count; index++)
             {
                 Billboard puff = items[index].Puff;
@@ -666,18 +680,23 @@ namespace SP2MissileSmoke
                 float3 y = puff.Radius * (up * cos - right * sin);
                 if (puff.MirrorX) x = -x;
                 if (puff.MirrorY) y = -y;
-                float frameTime = _layered ? puff.LoopFrame : (Frames - 1) * puff.Age;
+                Tile(in puff, out int row, out float frameTime);
                 int frame = (int)frameTime;
                 float advance = math.min(frame + 1, columns - 1) - frame;
                 float blend = math.frac(frameTime);
-                float left = (frame + TileInset) / columns, rightUv = (frame + 1f - TileInset) / columns;
-                float bottom = (puff.Variant + TileInset) / rows, top = (puff.Variant + 1f - TileInset) / rows;
+                float left = (frame + inset) / columns, rightUv = (frame + 1f - inset) / columns;
+                float bottom = (row + inset) / rows, top = (row + 1f - inset) / rows;
                 int start = _vertices.Count;
                 _vertices.Add(puff.Center - x - y);
                 _vertices.Add(puff.Center - x + y);
                 _vertices.Add(puff.Center + x + y);
                 _vertices.Add(puff.Center + x - y);
                 Color32 color = light.Tint(baseRgb, puff.Center, puff.Heat, puff.Alpha);
+                if (_sunlit)
+                {
+                    Vector3 section = LightSection(in puff, x);
+                    for (int i = 0; i < 4; i++) _sections.Add(section);
+                }
                 for (int i = 0; i < 4; i++)
                 {
                     _colors.Add(color);
@@ -704,6 +723,7 @@ namespace SP2MissileSmoke
         {
             ReleaseDrawSlots();
             ReleaseInstanceResources();
+            ReleaseContrailLight();
             foreach (Material material in Materials.Values)
                 UnityEngine.Object.Destroy(material);
             Materials.Clear();

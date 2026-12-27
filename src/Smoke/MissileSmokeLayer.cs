@@ -30,7 +30,7 @@ namespace SP2MissileSmoke
             internal Material Material;
             internal MaterialPropertyBlock Properties;
             internal GraphicsBuffer Buffer;
-            internal int Count;
+            internal int Count, Pass;
         }
 
         internal static void Install(Harmony harmony)
@@ -87,7 +87,8 @@ namespace SP2MissileSmoke
         {
             _coverage += coverage;
             Batches.Add(new Batch {
-                Mesh = mesh, Material = material, Properties = properties, Buffer = buffer, Count = count
+                Mesh = mesh, Material = material, Properties = properties, Buffer = buffer, Count = count,
+                Pass = material.FindPass("ForwardLit")
             });
         }
 
@@ -247,7 +248,7 @@ namespace SP2MissileSmoke
                             batch.Properties.SetTexture(CameraDepth, sampledDepth);
                             batch.Properties.SetVector("_SoftParticleFadeParams",
                                 data.HasDepthTexture ? new Vector4(0f, 1f, 0f, 0f) : Vector4.zero);
-                            context.cmd.DrawMeshInstancedProcedural(batch.Mesh, 0, batch.Material, _particlePass,
+                            context.cmd.DrawMeshInstancedProcedural(batch.Mesh, 0, batch.Material, batch.Pass,
                                 batch.Count, batch.Properties);
                         }
                     });

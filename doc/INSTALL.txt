@@ -9,7 +9,7 @@ SP2 Missile Optimization | Windows x64
    Proportional navigation is enabled automatically. No hotkey is needed.
 
 In flight, press M to show or hide the inset. Rebind it in Controls under
-Other > Show / hide picture-in-picture. Use Left Shift + M or the
+Other > Toggle Picture-in-Picture. Use Left Shift + M or the
 inset's top-right button to swap views. Drag the title bar to move the inset
 and drag any edge or corner to resize it. Double-click a contact
 to observe it, and use a stock camera command to return to a native view.

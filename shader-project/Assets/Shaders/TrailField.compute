@@ -1,0 +1,19 @@
+#pragma kernel BuildDensity
+#pragma only_renderers d3d11
+
+RWTexture3D<float4> _Output;
+
+// The original 64^3 smoke lattice, with the same byte order and seed.
+// Build once. Changing plume length or width never resamples this field.
+[numthreads(8,4,4)]
+void BuildDensity(uint3 id : SV_DispatchThreadID)
+{
+    uint index = id.x + 64u*(id.y + 64u*id.z);
+    uint4 h = index*4u + 827391u + uint4(0,1,2,3);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    _Output[id] = float4(h >> 24) * (2./255.) - 1.;
+}

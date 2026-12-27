@@ -189,7 +189,8 @@ namespace SP2MissileOptimization.Engagement
             bool timedOut = now - assignment.BlockedSince >= GiveUpSeconds;
             if (engagement.State == OodaState.Queued &&
                 (assignment.Missile == null || assignment.Missile.IsDestroyed ||
-                 assignment.Missile.Detonated || assignment.Missile.Fired || timedOut))
+                 assignment.Missile.Detonated || assignment.Missile.Fired || timedOut ||
+                 !Allowed(_host.Radar, assignment.Group, assignment.Missile)))
             {
                 Abort(engagement);
                 if (timedOut) engagement.HoldUntil = now + GiveUpSeconds;
@@ -265,6 +266,25 @@ namespace SP2MissileOptimization.Engagement
             }
         }
 
+        private static WeaponFunction AllowedRole(TargetingSystem radar, MissileWeaponSystem group)
+        {
+            var preferences = EngagementSettings.Preferences;
+            if (preferences == null || group == null || radar == null || radar.Aircraft == null)
+                return WeaponFunction.None;
+
+            bool surface = radar.Mode == TargetingSystem.TargetingSystemMode.AirToGround;
+            if (!surface && radar.Mode != TargetingSystem.TargetingSystemMode.AirToAir)
+                return WeaponFunction.None;
+
+            var role = surface ? WeaponFunction.AirToSurface : WeaponFunction.AirToAir;
+            if ((group.WeaponFunction & role) == 0) return WeaponFunction.None;
+            var selection = preferences.WeaponsFor(radar.Aircraft.Aircraft?.Name, surface);
+            return selection.Allows(group.WeaponPartName) ? role : WeaponFunction.None;
+        }
+
+        private static bool Allowed(TargetingSystem radar, MissileWeaponSystem group, MissileScript missile) =>
+            missile != null && missile.Modifier != null && (missile.Function & AllowedRole(radar, group)) != 0;
+
         // 选一枚够用的弹：射程覆盖目标，取可用弹里射程最小的一枚，把余量大的留给远处的目标。
         private bool TryPickMissile(TargetingSystem radar, EngagementTarget engagement, float now,
             out MissileScript missile, out MissileWeaponSystem group)
@@ -293,7 +313,8 @@ namespace SP2MissileOptimization.Engagement
             foreach (WeaponSystem candidate in radar.WeaponSystems)
             {
                 var missileGroup = candidate as MissileWeaponSystem;
-                if (missileGroup == null)
+                var role = AllowedRole(radar, missileGroup);
+                if (role == WeaponFunction.None)
                 {
                     continue;
                 }
@@ -303,7 +324,8 @@ namespace SP2MissileOptimization.Engagement
                 {
                     var part = _parts[i];
                     var mounted = part.Weapon as MissileScript;
-                    if (mounted == null || _reserved.ContainsKey(mounted))
+                    if (mounted == null || mounted.Modifier == null || (mounted.Function & role) == 0 ||
+                        _reserved.ContainsKey(mounted))
                     {
                         continue;
                     }
@@ -328,11 +350,6 @@ namespace SP2MissileOptimization.Engagement
 
                     // 上一次因能量/转弯不足失效时，这次要求更强的弹，别用同一种再试一遍。
                     var data = mounted.Modifier;
-                    if (data == null)
-                    {
-                        continue;
-                    }
-
                     if (engagement.MinMissileSpeed > 0f && data.MaxSpeed < engagement.MinMissileSpeed)
                     {
                         continue;
@@ -393,7 +410,7 @@ namespace SP2MissileOptimization.Engagement
                         continue;
                     }
 
-                    if (!engagement.IsAlive)
+                    if (!engagement.IsAlive || !Allowed(radar, group, assignment.Missile))
                     {
                         Abort(engagement);
                         continue;

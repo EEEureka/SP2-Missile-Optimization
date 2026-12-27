@@ -89,6 +89,8 @@ namespace SP2MissileSmoke
             SmokePuffMesh.RegisterFlame(this);
         }
 
+        internal Bounds SmokeBounds => _renderer.bounds;
+
         internal bool Visible(Camera camera, Plane[] planes, out Vector3 center)
         {
             center = default;

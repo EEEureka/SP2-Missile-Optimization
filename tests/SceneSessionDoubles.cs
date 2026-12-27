@@ -33,7 +33,12 @@ namespace Assets.Scripts
 namespace Assets.Scripts.Flight
 {
     internal static class PauseManager { internal static bool Paused; }
-    internal class FlightScenePlayer { internal AircraftScript Aircraft = new AircraftScript(); }
+    internal class FlightScenePlayer
+    {
+        internal AircraftScript Aircraft = new AircraftScript();
+        internal ushort TeamId;
+        internal bool IsUnloaded;
+    }
     internal class FlightSceneScript
     {
         internal static FlightSceneScript Instance;
@@ -66,7 +71,7 @@ namespace Assets.Scripts.Flight.Combat.Events
 
 namespace Assets.Scripts.Flight.Combat.Teams
 {
-    internal enum AggressionLevel { Neutral, Hostile }
+    internal enum AggressionLevel { Neutral, Hostile, Friendly }
     internal class TeamAggressionManager
     {
         internal AggressionLevel GetAggressionLevel(ushort a, ushort b) => b == 2 ? AggressionLevel.Hostile : AggressionLevel.Neutral;
@@ -96,6 +101,7 @@ namespace Assets.Scripts.Flight.Combat
     internal class Target
     {
         internal string Name => "fixture";
+        internal bool Visible = true;
         internal bool IsDead;
         internal ushort TeamId;
         internal Vector3 Position, Velocity;
@@ -104,18 +110,20 @@ namespace Assets.Scripts.Flight.Combat
     internal class TrackedTarget { internal float Distance; }
     internal class TargetingSystem
     {
-        internal enum TargetingSystemMode { Off, On }
+        internal enum TargetingSystemMode { Off, AirToAir, AirToGround, Chad, On = AirToAir }
         internal TargetingSystemMode Mode = TargetingSystemMode.On;
         internal bool Active = true;
         internal AircraftScript Aircraft;
         internal ushort TeamId;
         internal readonly List<WeaponSystem> WeaponSystems = new List<WeaponSystem>();
     }
+    internal enum WeaponFunction { None, AirToAir, AirToSurface, MultiRole }
     internal class WeaponSystem { }
     internal class MissileWeaponSystem : WeaponSystem
     {
         internal readonly List<WeaponPart> Weapons = new List<WeaponPart>();
-        internal string WeaponPartName => "fixture";
+        internal string WeaponPartName = "fixture";
+        internal WeaponFunction WeaponFunction = WeaponFunction.AirToAir;
     }
     internal class WeaponPart { internal object Weapon; }
 }
@@ -134,9 +142,12 @@ namespace Assets.Scripts.Multiplayer
 
 namespace Assets.Scripts.Craft
 {
+    internal class CraftInfo { internal string Name = "055"; }
     internal class AircraftScript
     {
+        internal Flight.FlightScenePlayer Player;
         internal AircraftScript() { TargetingSystem = new TargetingSystem { Aircraft = this }; }
+        internal CraftInfo Aircraft = new CraftInfo();
         internal TargetingSystem TargetingSystem;
         internal NetworkAircraftScript NetworkAircraft;
         internal Vector3 Position, Velocity;
@@ -156,11 +167,12 @@ namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
         internal bool Detonated, IsDestroyed, Fired, Launched, OutOfFuel;
         internal float MaxRange, MinRange, FireDelay;
         internal PartScript PartScript;
-        internal MissileData Modifier;
+        internal MissileData Modifier = new MissileData();
+        internal WeaponFunction Function = WeaponFunction.AirToAir;
         internal object CurrentTarget;
         internal MissileScript Seeker;
         internal int GetInstanceID() => 0;
-        internal bool GetSuitabilityForTarget(TrackedTarget value) => throw new InvalidOperationException();
+        internal bool GetSuitabilityForTarget(TrackedTarget value) => value != null;
     }
     internal class MissileData
     {
@@ -208,7 +220,11 @@ namespace SP2MissileOptimization.Engagement
     // An accidental transition into the game execution layer must fail the test.
     internal static class EngagementFireControl
     {
-        internal static void MountedParts(MissileWeaponSystem group, List<WeaponPart> parts) => throw new InvalidOperationException();
+        internal static void MountedParts(MissileWeaponSystem group, List<WeaponPart> parts)
+        {
+            parts.Clear();
+            parts.AddRange(group.Weapons);
+        }
         internal static bool TryFire(MissileWeaponSystem group, MissileScript item, TrackedTarget entry) => throw new InvalidOperationException();
     }
     internal static class AutoEngagementMissiles

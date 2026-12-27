@@ -29,13 +29,25 @@ namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
     }
 }
 
-namespace Assets.Scripts.Multiplayer { internal class PlayerTarget : Target { } }
+namespace Assets.Scripts.Multiplayer { internal class PlayerTarget : Target { internal Flight.FlightScenePlayer Player; } }
 namespace Assets.Scripts.Flight.WorldObjects.Combat.Targets
 {
-    internal class EnemyWeaponMissileTarget : Target { }
+    internal class EnemyWeaponMissileTarget : Target, SP2MissileOptimization.Map.ILaunchOwner
+    {
+        internal MissileScript Missile;
+        public FlightScenePlayer LaunchPlayer { get; set; }
+    }
     internal class EnemyWeaponBombTarget : Target { }
 }
-namespace Assets.Scripts.Flight.Combat.Teams { internal enum AggressionLevel { Friendly, Neutral, Hostile } }
+namespace Assets.Scripts.Flight.Combat.Teams
+{
+    internal enum AggressionLevel { Friendly, Neutral, Hostile }
+    internal class TeamAggressionManager
+    {
+        internal AggressionLevel GetAggressionLevel(ushort a, ushort b) =>
+            a == b ? AggressionLevel.Friendly : AggressionLevel.Neutral;
+    }
+}
 namespace Assets.Scripts.Flight.Combat.Events
 {
     internal class TargetEventArgs : EventArgs { internal Target Target; }
@@ -52,10 +64,16 @@ namespace Assets.Scripts.Flight.Events
 }
 namespace Assets.Scripts.Flight
 {
-    internal class FlightScenePlayer { internal bool IsPrimaryLocal; internal Aircraft Aircraft; }
+    internal class FlightScenePlayer
+    {
+        internal bool IsPrimaryLocal, IsUnloaded;
+        internal ushort TeamId;
+        internal Aircraft Aircraft;
+    }
     internal class FlightSceneScript
     {
         internal FlightScenePlayer LocalPlayer = new FlightScenePlayer { IsPrimaryLocal = true };
+        internal TeamAggressionManager TeamAggressionManager = new TeamAggressionManager();
         internal TargetRegistry TargetRegistry = new TargetRegistry();
         internal event EventHandler<FlightScenePlayerAircraftLoadCompletedEventArgs> PlayerAircraftLoadCompleted;
         internal event EventHandler<FlightScenePlayerAircraftEventArgs> PlayerAircraftUnloaded;
@@ -81,6 +99,7 @@ namespace Assets.Scripts.Flight.Combat
     internal enum TargetType { None = 0, Air = 1, Ground = 2 }
     internal class Target
     {
+        internal ushort TeamId;
         internal bool Visible = true, IsDead;
         internal TargetType TargetType = TargetType.Air;
         internal string Name;
@@ -102,12 +121,14 @@ namespace Assets.Scripts.Flight.Combat
     }
     internal class Aircraft
     {
+        internal FlightScenePlayer Player;
         internal readonly TargetingSystem TargetingSystem;
         internal Vector3 Position;
         internal Aircraft() { TargetingSystem = new TargetingSystem { Aircraft = this }; }
     }
     internal class TargetingSystem
     {
+        internal ushort TeamId;
         internal Aircraft Aircraft;
         internal bool Active = true;
         internal TargetType TargetFilter = TargetType.Air;

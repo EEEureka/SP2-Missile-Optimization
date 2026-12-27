@@ -12,6 +12,7 @@ $exe = Join-Path $out 'SceneSessionTests.exe'
 $inputs = @(
     "$source/AutoEngagementHost.cs"
     "$source/EngagementSettings.cs"
+    "$source/../Map/ChartStanding.cs"
     "$source/EngagementPreferences.cs"
     "$source/TargetLifecycle.cs"
     "$source/TargetIdentity.cs"

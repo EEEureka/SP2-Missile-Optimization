@@ -277,7 +277,7 @@ namespace SP2MissileOptimization.Map
             float scale = _ui.PanelScale(view);
             float space = ClockBounds(view).xMin - 16 * scale;
             float width = Mathf.Min(270 * scale, space);
-            return space < 150 * scale ? default : new Rect(8 * scale, 6 * scale, width, 50 * scale);
+            return space < 150 * scale ? default : new Rect(8 * scale, 6 * scale, width, SelectionHeight(view, scale));
         }
 
         private void DrawSelection(Rect view)
@@ -289,14 +289,16 @@ namespace SP2MissileOptimization.Map
             EnsureStyles(s);
             Fill(box, PanelColor);
             Fill(new Rect(box.x, box.y, 3 * s, box.height), ContactColor(track));
-            Text(new Rect(16 * s, 8 * s, box.width - 15 * s, 21 * s), track.Contact.Label ?? "", Ink, true);
+            float titleRoom = box.width - (box.height > 50 * s ? StandingHintWidth + 20 : 15) * s;
+            Text(new Rect(box.x + 8*s, box.y + 2*s, titleRoom, 21*s), track.Contact.Label ?? "", Ink, true);
             string kind = track.Contact.Kind(_chinese);
             string status = track.Lost ? Local("最后位置", "Last position") :
                 track.Contact.Reputation == AggressionLevel.Friendly ? Local("友方", "Friendly") :
                 track.Contact.Reputation == AggressionLevel.Hostile ? Local("敌对", "Hostile") :
                 track.Contact.Reputation == AggressionLevel.Neutral ? Local("中立", "Neutral") : Local("未知", "Unknown");
-            Text(new Rect(16 * s, 30 * s, box.width - 14 * s, 21 * s), kind + " · " + status + " · " +
+            Text(new Rect(box.x + 8*s, box.y + 24*s, box.width - 14*s, 21*s), kind + " · " + status + " · " +
                 FormatDistance(track.Contact.Distance), Muted);
+            DrawStanding(track, box, s);
         }
 
         private static string FormatDistance(float metres) => metres < 1000f

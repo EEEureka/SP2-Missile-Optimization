@@ -4,8 +4,20 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
+using Assets.Scripts.Flight.Combat;
 using BepInEx.Configuration;
 using UnityEngine;
+
+namespace Assets.Scripts.Craft.Parts.Modifiers.Weapons
+{
+    internal enum SeekerType { Radar, Laser }
+}
+
+namespace Assets.Scripts.Flight.Combat
+{
+    internal enum WeaponFunction { None, AirToAir, AirToSurface, MultiRole }
+}
 
 namespace SP2MissileOptimization.Engagement
 {
@@ -24,6 +36,7 @@ namespace SP2MissileOptimization.Map
     // The production panel supplies all rectangles, labels, selection states and config bindings.
     internal sealed partial class TacticalChart
     {
+        private float DrawFlightButtons() => 82f;
         private static readonly Color Ink = Color.white, Muted = Color.gray;
         private Rect _bounds = new Rect(0, 216, 480, 84);
         private readonly Dictionary<string, Rect> _buttons = new Dictionary<string, Rect>();
@@ -31,6 +44,38 @@ namespace SP2MissileOptimization.Map
         private readonly HashSet<string> _disabled = new HashSet<string>();
         private Vector2? _click;
         private readonly Action SwapViews = () => { };
+        private sealed class Radar
+        {
+            internal Craft Aircraft = new Craft();
+            internal sealed class Craft
+            {
+                internal Info Aircraft = new Info();
+                internal sealed class Info { internal string Name = "055 [test]=中"; }
+            }
+        }
+        private sealed class Group
+        {
+            internal WeaponFunction WeaponFunction;
+            internal string WeaponPartName;
+        }
+        private sealed class Missile
+        {
+            internal WeaponFunction Function;
+            internal Data Modifier = new Data();
+            internal sealed class Data { internal SeekerType Seeker; }
+        }
+        private readonly Radar _radar = new Radar();
+        private readonly List<(Group Group, int FirstMissile, int MountedCount)> _groups =
+            new List<(Group, int, int)>();
+        private readonly List<(bool IsArmed, Missile Instance)> _mounts = new List<(bool, Missile)>();
+
+        internal void AddWeapon(string name, WeaponFunction role, bool armed = true, bool laser = false)
+        {
+            _groups.Add((new Group { WeaponPartName = name, WeaponFunction = role }, _mounts.Count, 1));
+            var item = new Missile { Function = role };
+            if (laser) item.Modifier.Seeker = SeekerType.Laser;
+            _mounts.Add((armed, item));
+        }
 
         internal TacticalChart(string path, bool chinese = false)
         {
@@ -53,6 +98,7 @@ namespace SP2MissileOptimization.Map
             if (area.width <= 0 || area.height <= 0 || area.xMin < _bounds.xMin || area.yMin < _bounds.yMin ||
                 area.xMax > _bounds.xMax || area.yMax > _bounds.yMax || _buttons.Values.Any(area.Overlaps))
                 throw new Exception("Overlapping or clipped button: " + label);
+            if (_buttons.ContainsKey(label)) label += " (surface)";
             _buttons.Add(label, area);
             if (selected) _selected.Add(label);
             return _click.HasValue && area.Contains(_click.Value);
@@ -175,6 +221,63 @@ namespace SP2MissileOptimization.Map
                 "Entering multiplayer overwrote the saved solo choice");
         }
 
+        private static void CheckWeaponRules(string path)
+        {
+            const string shared = "多用途, 100%";
+            var chart = OpenRules(path);
+            chart.AddWeapon("HHQ9B", WeaponFunction.AirToAir);
+            chart.AddWeapon("HHQ9C", WeaponFunction.AirToAir);
+            chart.AddWeapon("HHQ9C", WeaponFunction.AirToAir);
+            chart.AddWeapon("Ground", WeaponFunction.AirToSurface);
+            chart.AddWeapon(shared, WeaponFunction.MultiRole);
+            chart.AddWeapon("Laser", WeaponFunction.MultiRole, laser: true);
+            chart.AddWeapon("Inactive", WeaponFunction.MultiRole, armed: false);
+            chart.SetScreen(1920, 1080, 100);
+            Check(chart.Selected("HHQ9B") && chart.Selected("HHQ9C") && chart.Selected("Ground") &&
+                  chart.Selected(shared) && chart.Selected(shared + " (surface)") &&
+                  !chart.Visible("Laser") && !chart.Visible("Inactive") && !chart.Visible("HHQ9C (surface)"),
+                  "Expected all eligible groups, deduplicated per role");
+            chart.Click("HHQ9B");
+            chart.Click(shared);
+            Check(!chart.Selected("HHQ9B") && chart.Selected("HHQ9C") && !chart.Selected(shared) &&
+                  chart.Selected(shared + " (surface)"), "Selections leaked between groups or roles");
+            chart.Click("HHQ9C");
+            chart.Click("Ground");
+            chart.Click("Back");
+            var config = new ConfigFile(path, false);
+            var prefs = new Engagement.EngagementPreferences(config);
+            const string craft = "055 [test]=中";
+            Check(!prefs.WeaponsFor(craft, false).Allows("HHQ9C") && !prefs.WeaponsFor(craft, false).Allows("New") &&
+                  !prefs.WeaponsFor(craft, true).Allows("Ground") && prefs.WeaponsFor(craft, true).Allows(shared) &&
+                  prefs.WeaponsFor("Other", false).Allows("HHQ9C") && !prefs.WeaponsFor(craft, false).Allows("HHQ9C"),
+                  "Empty and escaped lists must reload independently per craft and role");
+
+            foreach (bool chinese in new[] { true, false })
+            {
+                chart = OpenRules(path, chinese);
+                for (int i = 0; i < 16; ++i) chart.AddWeapon("M" + i, WeaponFunction.MultiRole);
+                foreach (int width in new[] { 320, 480, 640, 1280, 1920 })
+                for (int percent = 75; percent <= 200; percent += 25)
+                {
+                    chart.SetScreen(width, width * 3 / 4, percent);
+                    string tab = chinese ? "自动用弹" : "Missiles";
+                    if (chart.Visible(tab)) chart.Click(tab);
+                    Check(chart.Visible("M0") && chart.Visible("M0 (surface)"), "Missing first weapon");
+                    if (chart.Visible(">"))
+                    {
+                        chart.Click(">");
+                        Check(chart.Visible("M0") && !chart.Visible("M0 (surface)") &&
+                              chart.Bounds("M0").y == chart.Bounds("> (surface)").y,
+                              "Only the air page should advance");
+                        chart.Click("<");
+                    }
+                    chart.Click(chinese ? "返回" : "Back");
+                    chart.Click(chinese ? "交战设置" : "Rules");
+                }
+            }
+            Console.WriteLine("PASS missile multi-select, empty choices, role isolation, persistence and layouts");
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Run(string path)
         {
@@ -219,6 +322,7 @@ namespace SP2MissileOptimization.Map
             var file = new ConfigFile(path, false);
             Check(file.Bind("Existing", "Value", 0, "Existing setting").Value == 73, "Lost existing config");
             CheckMigration(path);
+            CheckWeaponRules(path);
             Console.WriteLine("PASS first-run defaults, 16 legacy migrations, 16 independent combinations, mode changes, persistence, two languages and 48 layouts");
         }
 

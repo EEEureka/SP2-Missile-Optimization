@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using Assets.Scripts.Craft.Parts.Modifiers.Weapons;
+using Assets.Scripts.Flight.Combat;
 using BepInEx.Configuration;
 using SP2MissileOptimization.Engagement;
 using UnityEngine;
@@ -8,6 +11,10 @@ namespace SP2MissileOptimization.Map
     {
         private EngagementPreferences _preferences;
         private bool _editingEngagement;
+        private bool _showWeaponRules;
+        private int _airPage, _surfacePage;
+        private readonly List<string> _airNames = new List<string>();
+        private readonly List<string> _surfaceNames = new List<string>();
 
         private void BindEngagementPreferences(ConfigFile config)
         {
@@ -47,6 +54,8 @@ namespace SP2MissileOptimization.Map
                     _editingEngagement))
             {
                 _editingEngagement = !_editingEngagement;
+                _showWeaponRules = false;
+                _airPage = _surfacePage = 0;
                 // The toolbar will reserve the expanded height on the next GUI event.
                 return _editingEngagement;
             }
@@ -70,8 +79,25 @@ namespace SP2MissileOptimization.Map
             float left = anchor.xMax - 2 * width - gap;
             float right = left + width + gap;
             float bottom = top + height + gap;
-            if (left - bounds.x >= 150f)
-                Text(new Rect(left - 146f, top, 142f, height * 2 + gap), Local("自动交战范围", "Auto engagement"), Muted, true);
+            float start = bounds.x + 7f;
+            bool narrow = bounds.width < 640f;
+            if (narrow)
+            {
+                var tab = new Rect(start, anchor.y, Mathf.Min(128f, bounds.width - 268f), anchor.height);
+                if (Button(tab, _showWeaponRules ? Local("目标分类", "Targets") : Local("自动用弹", "Missiles"), false))
+                    _showWeaponRules = !_showWeaponRules;
+            }
+            else
+                Text(new Rect(start, anchor.y, left - start - gap, anchor.height),
+                    Local("自动用弹（可多选）", "Auto missiles (multi-select)"), Ink, true);
+            if (!narrow || _showWeaponRules)
+            {
+                CollectWeaponNames();
+                float space = (narrow ? anchor.xMax : left - 10f) - start;
+                DrawWeaponRow(new Rect(start, top, space, height), _airNames, false, ref _airPage);
+                DrawWeaponRow(new Rect(start, bottom, space, height), _surfaceNames, true, ref _surfacePage);
+                if (narrow) return;
+            }
             DrawPreference(new Rect(left, top, width, height), Local("敌对玩家", "Hostile players"), _preferences.HostilePlayers);
             DrawPreference(new Rect(right, top, width, height), Local("敌对导弹", "Hostile missiles"), _preferences.HostileMissiles);
             var neutralSlot = new Rect(left, bottom, width, height);
@@ -81,6 +107,69 @@ namespace SP2MissileOptimization.Map
             else
                 LabelAligned(neutralSlot, neutralLabel, new Color32(116, 121, 129, 255), TextAnchor.MiddleCenter);
             DrawPreference(new Rect(right, bottom, width, height), Local("中立导弹", "Neutral missiles"), _preferences.NeutralMissiles);
+        }
+
+        private void CollectWeaponNames()
+        {
+            _airNames.Clear();
+            _surfaceNames.Clear();
+            foreach (var item in _groups)
+            {
+                var group = item.Group;
+                if (group == null || string.IsNullOrEmpty(group.WeaponPartName)) continue;
+                var roles = WeaponFunction.None;
+                for (int i = 0; i < item.MountedCount; i++)
+                {
+                    var mount = _mounts[item.FirstMissile + i];
+                    var missile = mount.Instance;
+                    if (!mount.IsArmed || missile == null || missile.Modifier == null ||
+                        missile.Modifier.Seeker == SeekerType.Laser) continue;
+                    roles |= missile.Function & group.WeaponFunction;
+                    if (roles == group.WeaponFunction) break;
+                }
+                string name = group.WeaponPartName;
+                if ((roles & WeaponFunction.AirToAir) != 0 && !_airNames.Contains(name)) _airNames.Add(name);
+                if ((roles & WeaponFunction.AirToSurface) != 0 && !_surfaceNames.Contains(name)) _surfaceNames.Add(name);
+            }
+        }
+
+        private void DrawWeaponRow(Rect row, List<string> names, bool surface, ref int page)
+        {
+            const float gap = 3f, arrow = 24f, minWidth = 112f;
+            string title = surface ? Local("对地", "Surf") : Local("对空", "Air");
+            var label = new Rect(row.x, row.y, 83f, row.height);
+            row.xMin = label.xMax + gap;
+            if (names.Count == 0 || _radar == null || _radar.Aircraft == null)
+            {
+                Text(label, title, Muted);
+                Text(row, Local("无可用导弹", "No eligible missiles"), Muted);
+                return;
+            }
+
+            var selection = _preferences.WeaponsFor(_radar.Aircraft.Aircraft?.Name, surface);
+            int selected = 0;
+            foreach (string name in names) if (selection.Allows(name)) selected++;
+            Text(label, title + " " + selected + "/" + names.Count, selected == 0 ? Muted : Ink);
+
+            bool paged = names.Count * (minWidth + gap) > row.width + gap;
+            if (paged) row.width -= 2f * (arrow + gap);
+            int capacity = Mathf.Max(1, (int)((row.width + gap) / (minWidth + gap)));
+            int pages = (names.Count + capacity - 1) / capacity;
+            page = Mathf.Clamp(page, 0, pages - 1);
+            if (paged)
+            {
+                if (Button(new Rect(row.xMax + gap, row.y, arrow, row.height), "<", false))
+                    page = (page + pages - 1) % pages;
+                if (Button(new Rect(row.xMax + arrow + 2f * gap, row.y, arrow, row.height), ">", false))
+                    page = (page + 1) % pages;
+            }
+            float step = Mathf.Min(166f, (row.width + gap) / Mathf.Min(names.Count, capacity));
+            for (int i = 0, index = page * capacity; i < capacity && index < names.Count; i++, index++)
+            {
+                string name = names[index];
+                var button = new Rect(row.x + i * step, row.y, step - gap, row.height);
+                if (Button(button, name, selection.Allows(name))) selection.Toggle(name, names);
+            }
         }
 
         private void DrawPreference(Rect slot, string label, ConfigEntry<bool> setting)

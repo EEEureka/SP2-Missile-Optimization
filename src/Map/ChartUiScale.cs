@@ -29,9 +29,12 @@ namespace SP2MissileOptimization.Map
 
         private void DrawHeader(float width)
         {
-            bool showTitle = width >= 550;
-            if (showTitle) Text(new Rect(7, 0, 115, 28), ChartTitle, Ink);
-            float left = showTitle ? 127f : 7f;
+            float left = DrawFlightButtons();
+            if (width >= 650)
+            {
+                Text(new Rect(left, 0, 115, 28), ChartTitle, Ink);
+                left += 120f;
+            }
             if (Button(new Rect(left, 2, 46, 24), "中文", _chinese)) _language.Value = ChartLanguage.Chinese;
             if (Button(new Rect(left + 49, 2, 66, 24), "English", !_chinese)) _language.Value = ChartLanguage.English;
             if (Button(new Rect(width - 98, 2, 94, 24), FlightTitle, false))

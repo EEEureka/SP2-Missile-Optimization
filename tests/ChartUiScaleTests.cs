@@ -9,7 +9,7 @@ using UnityEngine;
 namespace SP2MissileOptimization.Map
 {
     // Run the real header and BepInEx config binding without an IMGUI graphics device.
-    internal static class GUI { internal static bool enabled = true; }
+    internal static partial class GUI { internal static bool enabled = true; }
 
     internal sealed partial class TacticalChart
     {
@@ -38,6 +38,7 @@ namespace SP2MissileOptimization.Map
 
         private bool Button(Rect area, string label, bool selected)
         {
+            if (label == "") label = area.x == 3 ? "menu" : area.x == 29 ? "restart" : "chat";
             Text(area, label, Ink);
             return GUI.enabled && _click.HasValue && _controls[label].Contains(_click.Value);
         }
@@ -64,12 +65,12 @@ namespace SP2MissileOptimization.Map
             Check(_chinese && ChartTitle == "战术海图" && FlightTitle == "游戏视图" && InsetSwapText == "切换 ↗",
                 "Chinese should be reflected in the inset immediately");
             Frame(screen);
-            Check(_controls.ContainsKey("界面缩放") && _controls.ContainsKey("游戏视图"), "Chinese header");
+            Check((_controls.ContainsKey("界面缩放") || screen.x / _panelScale < 499) && _controls.ContainsKey("游戏视图"), "Chinese header");
             Frame(screen, "English");
             Check(!_chinese && ChartTitle == "Tactical chart" && FlightTitle == "Flight view" && InsetSwapText == "Swap ↗",
                 "English should be reflected in the inset immediately");
             Frame(screen);
-            Check(_controls.ContainsKey("UI scale") && _controls.ContainsKey("Flight view"), "English header");
+            Check((_controls.ContainsKey("UI scale") || screen.x / _panelScale < 499) && _controls.ContainsKey("Flight view"), "English header");
             Check(_ui.Percent == existingScale, "Language change reset scale");
         }
 
@@ -114,6 +115,20 @@ namespace SP2MissileOptimization.Map
 
         private static void CheckInfo()
         {
+            Check(ChartChat.Plain(@"\[ok\] <color=#306BBE><link=https://simpleplanes.com/>site</link></color>") ==
+                "[ok] site", "chat should render native links as plain text");
+            Check(ChartChat.Plain("a\nb\rc") == "a b c", "a preview must occupy one line");
+            var view = new Rect(0,0,1280,650);
+            var clock = new Rect(1076,0,204,40);
+            var card = new Rect(8,6,270,81);
+            foreach (var video in new [] {new Rect(5,322,490,322), new Rect(820,0,460,320), new Rect(770,0,510,630)})
+            foreach (bool open in new [] {true, false})
+            {
+                Rect area = ChartChat.Bounds(view,clock,card,video,1,open,2);
+                Check(!area.Overlaps(video) && !area.Overlaps(clock) && !area.Overlaps(card) &&
+                    (!open || area.height >= 65), "chat must avoid floating panels");
+            }
+            Check(ChartChat.Bounds(view,clock,card,default,1,false,0).width == 0, "stale previews hidden");
             object a = new object(), b = new object();
             var hover = new ChartHover();
             Check(!hover.Ready(a,1) && !hover.Ready(a,1.199f) && hover.Ready(a,1.20f), "hover threshold");
@@ -162,6 +177,17 @@ namespace SP2MissileOptimization.Map
             Check(_ui.Radius(false) == 16f * s && _ui.Radius(true) == 10f * s &&
                 _ui.HitRadius(true) == 16f * s && _ui.HitRadius(false) == 22f * s, "scaled hit radius");
             var view = new Rect(Vector2.zero, screen);
+            var map = new Rect(Vector2.zero, ChartBarLayout.MapArea(screen, _ui.PanelScale(view), false).size);
+            float panel = _ui.PanelScale(map);
+            var clock = new Rect(map.xMax - 204 * panel, 0, 204 * panel, 40 * panel);
+            var card = new Rect(8 * panel, 6 * panel, Mathf.Min(270 * panel, clock.xMin - 16 * panel), 81 * panel);
+            foreach (var inset in new[] { default(Rect), new ChartInset(true).Bounds(map.size, s), map })
+            {
+                var chat = ChartChat.Bounds(map, clock, card, inset, panel, true, 0);
+                Check(chat.height >= 90 * panel && chat.width >= 160 * panel && chat.xMin >= 0 && chat.yMin >= 0 &&
+                    chat.xMax <= map.xMax && chat.yMax <= map.yMax && !chat.Overlaps(clock) && !chat.Overlaps(card),
+                    "open chat input clipped or covered other panels at " + screen + " scale " + s);
+            }
             foreach (Vector2 point in new[] { Vector2.one, view.center, screen - Vector2.one })
             {
                 Rect box = _ui.Label(view, point, _ui.Radius(false), 275f * s, Vector2.right);
@@ -214,6 +240,7 @@ namespace SP2MissileOptimization.Map
                 Check(chart._ui.Percent == 100, "percentage reset");
             }
             CheckInfo();
+            chart.CheckFlightControls(initial);
             Console.WriteLine("PASS English on first install, saved System setting, English and Chinese switching, inset refresh and persistence");
             Console.WriteLine("PASS chart UI scale, header clicks, persistence, marker labels, inset resizing and hit tests at 6 scales and 6 screen sizes");
         }
@@ -221,8 +248,12 @@ namespace SP2MissileOptimization.Map
         public static void Main(string[] args)
         {
             AppDomain.CurrentDomain.AssemblyResolve += (sender, e) => {
-                var file = Path.Combine(args[0], new AssemblyName(e.Name).Name + ".dll");
-                return File.Exists(file) ? Assembly.LoadFrom(file) : null;
+                foreach (var root in args)
+                {
+                    var file = Path.Combine(root, new AssemblyName(e.Name).Name + ".dll");
+                    if (File.Exists(file)) return Assembly.LoadFrom(file);
+                }
+                return null;
             };
             var path = Path.Combine(Path.GetTempPath(), "sp2-chart-ui-" + Guid.NewGuid().ToString("N") + ".cfg");
             try { Test(path); }

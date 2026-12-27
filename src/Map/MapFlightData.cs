@@ -22,11 +22,12 @@ namespace SP2MissileOptimization.Map
         internal readonly Vector3 WorldPosition;
         internal readonly float Distance;
 
-        internal MapContact(TrackedTarget track, Vector3 position, Vector3 originOffset, Vector3 ownPosition)
+        internal MapContact(TrackedTarget track, Vector3 position, Vector3 originOffset, Vector3 ownPosition,
+            AggressionLevel? reputation = null)
         {
             Instance = track.Target;
             Label = Instance.Name;
-            Reputation = track.AggressionLevel;
+            Reputation = reputation ?? track.AggressionLevel;
             WorldPosition = position + originOffset;
             Distance = (position - ownPosition).magnitude;
         }
@@ -96,7 +97,8 @@ namespace SP2MissileOptimization.Map
                 Target target = track.Target;
                 if (track.IsTracking && target.Visible && (_radar.TargetFilter & target.TargetType) != 0 &&
                     IsMapTarget(target) && !target.IsDead)
-                    contacts.Add(new MapContact(track, target.Position, originOffset, ownPosition));
+                    contacts.Add(new MapContact(track, target.Position, originOffset, ownPosition,
+                        ChartStanding.Read(_scene, _radar.TeamId, target, track.AggressionLevel)));
             }
         }
 

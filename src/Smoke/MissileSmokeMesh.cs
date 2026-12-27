@@ -102,6 +102,7 @@ namespace SP2MissileSmoke
         internal static void ReleaseMaterials()
         {
             SmokePuffMesh.ReleaseMaterials();
+            SmokeAtlas.Release();
             foreach (Material material in Materials.Values)
                 UnityEngine.Object.Destroy(material);
             Materials.Clear();

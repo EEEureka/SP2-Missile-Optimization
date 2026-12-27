@@ -17,6 +17,7 @@ namespace SP2MissileOptimization.Map
         private ConfigFile _config;
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private bool _mapPrimary;
+        private readonly ChartLayer _layer = new ChartLayer();
         private bool _insetVisible = true;
         private readonly ChartInset _mapInset = new ChartInset(), _flightInset = new ChartInset(true);
         private readonly ChartInput _input = new ChartInput();
@@ -35,9 +36,11 @@ namespace SP2MissileOptimization.Map
             }
         }
 
+        internal static bool ChatTyping => _instance != null && _instance._mapPrimary && _instance._chart?.ChatTyping == true &&
+            Application.isFocused && InFlightView && Assets.Scripts.Game.Instance?.UserInterface?.ActiveDialog == null;
         internal static bool BlockGameMouse => _instance != null && _instance._chart != null && InFlightView &&
             Assets.Scripts.Game.Instance?.UserInterface?.ActiveDialog == null && Application.isFocused &&
-            ((_instance.HasMapInput && _instance._input.Captures(_instance.InputArea)) || (CurrentOrbit?.Active == true &&
+            ((_instance.HasMapInput && _instance._input.Captures(_instance.InputArea, _instance._layer)) || (CurrentOrbit?.Active == true &&
             (Input.GetMouseButton(1) || Input.GetMouseButtonUp(1))));
         private RenderTexture _video, _previousTarget;
         private Camera _videoCamera;
@@ -82,15 +85,17 @@ namespace SP2MissileOptimization.Map
             if (ui == null || ui.ActiveDialog != null || !Application.isFocused)
             {
                 CancelGesture();
+                _chart.CloseChat();
                 _chart.CancelPan();
                 _input.Suspend();
+                _layer.Sync(null);
                 ReleaseVideo();
                 return;
             }
             _chart.Refresh();
             _salvo.Update();
             if (_mapPrimary && _insetVisible) SetVideo(ChartInset.Content(Inset(), UiScale));
-            if (HasMapInput) _input.Update(InputArea, _mapPrimary);
+            SyncLayer();
         }
 
         // Sample both shortcut edges after Rewired's Update, especially when both use the M key.
@@ -99,7 +104,7 @@ namespace SP2MissileOptimization.Map
             // The editor can open after our early Update, before this frame's input and drawing.
             if (_chart == null || !CheckFlightView()) return;
             var ui = Assets.Scripts.Game.Instance?.UserInterface;
-            if (ui == null || ui.ActiveDialog != null || !ui.AllowKeyboardInputs || !Application.isFocused) return;
+            if (ui == null || ui.ActiveDialog != null || _chart.ChatTyping || !ui.AllowKeyboardInputs || !Application.isFocused) return;
             if (_shortcut != null && _shortcut.Value.IsDown()) SwapViews();
             else if (ChartInsetBinding.Pressed)
             {
@@ -109,10 +114,11 @@ namespace SP2MissileOptimization.Map
         }
 
         private bool HasMapInput => _mapPrimary || _insetVisible;
+        private static Rect ChartBounds => new Rect(Vector2.zero, ScreenSize);
         private ChartInset Layout => _mapPrimary ? _flightInset : _mapInset;
         private static Vector2 ScreenSize => new Vector2(Screen.width, Screen.height);
         private float UiScale => _chart?.UiScale ?? 1f;
-        private Rect InsetArea => _mapPrimary ? _chart.MapArea(ScreenSize) : new Rect(Vector2.zero, ScreenSize);
+        private Rect InsetArea => _mapPrimary ? _chart.MapArea(ScreenSize) : ChartBounds;
         private Rect Inset()
         {
             var area = InsetArea;
@@ -120,7 +126,7 @@ namespace SP2MissileOptimization.Map
             inset.position += area.position;
             return inset;
         }
-        private Rect InputArea => _mapPrimary ? new Rect(0, 0, Screen.width, Screen.height) : Inset();
+        private Rect InputArea => _mapPrimary ? ChartBounds : Inset();
 
         private void SwapViews()
         {
@@ -135,7 +141,20 @@ namespace SP2MissileOptimization.Map
             _input.Suspend();
             if (_mapPrimary && _insetVisible) SetVideo(ChartInset.Content(Inset(), UiScale));
             else ReleaseVideo();
-            if (HasMapInput) _input.Update(InputArea, _mapPrimary);
+            SyncLayer();
+        }
+
+        private void SyncLayer()
+        {
+            if (!_mapPrimary) _chart.CloseChat();
+            bool wasActive = _layer.Active;
+            _layer.Sync(_mapPrimary ? _chart.FlightMenuAnchor : null);
+            if (!wasActive && _layer.Active)
+            {
+                CancelGesture();
+                _chart.CancelPan();
+            }
+            if (HasMapInput) _input.Update(InputArea, _mapPrimary, _layer);
         }
 
         private void SetVideo(Rect size)
@@ -181,22 +200,40 @@ namespace SP2MissileOptimization.Map
 
         private void OnGUI()
         {
-            if (_chart == null || !InFlightView || !Application.isFocused || Assets.Scripts.Game.Instance?.UserInterface?.ActiveDialog != null) return;
+            TacticalChart.ReleaseChatControl();
+            if (_chart == null || _scene == null || _scene != FlightSceneScript.Instance || !InFlightView ||
+                !Application.isFocused || Assets.Scripts.Game.Instance?.UserInterface?.ActiveDialog != null) return;
             Rect inset = Inset();
             var e = Event.current;
+            bool layered = _layer.Active;
+            bool overMenu = layered && !_input.Captures(InputArea, _layer);
+            if (overMenu && (e.isMouse || e.type == EventType.ScrollWheel))
+            {
+                if (e.type == EventType.MouseDown) _chart.BlurChat();
+                return;
+            }
+            bool paintLayer = layered && e.type == EventType.Repaint;
+            var pointer = e.mousePosition;
             int depth = GUI.depth;
+            if (paintLayer) _layer.BeginPaint();
             GUI.depth = -80;
             try
             {
-                _chart.InsetUnderPointer = _mapPrimary && _insetVisible && inset.Contains(e.mousePosition);
-                if (!_mapPrimary || !_chart.MenuOpen || _grip != InsetHandle.None)
-                    HandleFrame(e, _insetVisible ? inset : default);
+                // Suppress hover hints on controls below a native menu.
+                if (overMenu && paintLayer) e.mousePosition = new Vector2(-1, -1);
+                _chart.FlightInset = _mapPrimary && _insetVisible ? inset : default;
+                if (_mapPrimary) _chart.LayoutChat(InsetArea);
+                bool overChat = _mapPrimary && _chart.ChatUnderPointer;
+                _chart.InsetUnderPointer = _mapPrimary && _insetVisible && !overChat && inset.Contains(e.mousePosition);
+                if (!_mapPrimary || !_chart.OverlayOpen || _grip != InsetHandle.None)
+                    HandleFrame(e, _insetVisible && !overChat ? inset : default);
+                var chartBounds = ChartBounds;
                 if (!_insetVisible)
                 {
                     if (_mapPrimary)
                     {
-                        _chart.Draw(new Rect(0, 0, Screen.width, Screen.height), false);
-                        _chart.DrawOverlay();
+                        _chart.Draw(chartBounds, false);
+                        DrawOverlay(chartBounds);
                     }
                     return;
                 }
@@ -204,8 +241,8 @@ namespace SP2MissileOptimization.Map
                 Rect content = ChartInset.Content(inset, UiScale);
                 if (_mapPrimary)
                 {
-                    if (!_chart.MenuOpen && GUIUtility.hotControl == 0 && inset.Contains(e.mousePosition) && (e.isMouse || e.type == EventType.ScrollWheel)) e.Use();
-                    _chart.Draw(new Rect(0, 0, Screen.width, Screen.height), false);
+                    if (!_chart.OverlayOpen && !overChat && GUIUtility.hotControl == 0 && inset.Contains(e.mousePosition) && (e.isMouse || e.type == EventType.ScrollWheel)) e.Use();
+                    _chart.Draw(chartBounds, false);
                     if (_video != null && e.type == EventType.Repaint)
                     {
                         GUI.DrawTexture(content, _video, ScaleMode.StretchToFill);
@@ -214,9 +251,25 @@ namespace SP2MissileOptimization.Map
                 }
                 else _chart.Draw(content, true);
                 if (e.type == EventType.Repaint) _chart.DrawInsetFrame(inset, _mapPrimary);
-                if (_mapPrimary) _chart.DrawOverlay();
+                if (_mapPrimary) DrawOverlay(chartBounds);
             }
-            finally { GUI.depth = depth; }
+            finally
+            {
+                if (overMenu && paintLayer) e.mousePosition = pointer;
+                GUI.depth = depth;
+                if (paintLayer) _layer.EndPaint();
+            }
+        }
+
+        private void DrawOverlay(Rect bounds)
+        {
+            GUI.BeginGroup(bounds);
+            try
+            {
+                _chart.DrawChatOverlay();
+                _chart.DrawOverlay();
+            }
+            finally { GUI.EndGroup(); }
         }
 
         private void HandleFrame(Event e, Rect inset)
@@ -289,6 +342,7 @@ namespace SP2MissileOptimization.Map
         // Keep the player's view choice and inset bounds when editing within the same scene.
         private void CloseChart()
         {
+            _layer.Dispose();
             CancelGesture();
             _input.Dispose();
             CurrentOrbit?.End();

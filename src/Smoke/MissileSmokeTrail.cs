@@ -240,14 +240,16 @@ namespace SP2MissileSmoke
                     if (trail._running && (trail._missile == null || !trail._missile.gameObject.activeInHierarchy ||
                         trail._source == null))
                         continue;
-                    trail._wind.Sample(trail._history, origin, dt, wind);
+                    trail._wind.Queue(trail._history, dt, wind);
                     trail._windFrame = frame;
                     Histories.Add(trail._history);
                 }
+                MissileSmokeWind.Flush(origin);
                 Histories.Run(frame, dt, turbulence, wind);
             }
             catch (System.Exception)
             {
+                MissileSmokeWind.Clear();
                 Histories.Clear();
             }
         }
@@ -279,6 +281,9 @@ namespace SP2MissileSmoke
             }
             if (_history != null)
             {
+#if SP2_SMOKE_MONITOR
+                long historyStart = SmokeMonitor.Stamp();
+#endif
                 SmokeAppearance appearance = visuals?.Appearance ?? SmokeAppearance.Default;
                 if (!_appearance.Matches(appearance))
                 {
@@ -330,10 +335,18 @@ namespace SP2MissileSmoke
                             _history.SetNozzleGuide(worldNozzle, aft, math.clamp(5.2f * _nozzleDiameter, 0.24f, 4f));
                     }
                 }
+#if SP2_SMOKE_MONITOR
+                SmokeMonitor.History(historyStart, _history.Sections.Count);
+#endif
                 var cameras = CameraManagerScript.Instance;
                 float glowLength = SmokeExhaustHeat.ScaleLength(
                     MissileSmokePreset.GlowReferenceLengthMeters, _configuredThrust, _diameter);
-                _mesh.Draw(_history, cameras != null ? cameras.MainCamera : null, origin, glowLength);
+                var camera = cameras != null ? cameras.MainCamera : null;
+#if SP2_SMOKE_MONITOR
+                SmokeMonitor.View(camera, origin);
+#endif
+                if (!SmokePuffBatch.QueueVolume(_mesh, _history, camera, origin, glowLength, gameObject.layer))
+                    _mesh.Draw(_history, camera, origin, glowLength);
             }
             if (!_running && (_history == null || _history.Sections.Count == 0))
                 Destroy(gameObject);
@@ -351,6 +364,7 @@ namespace SP2MissileSmoke
 
         internal static void Shutdown()
         {
+            MissileSmokeWind.Shutdown();
             SmokePuffBatch.Shutdown();
             foreach (MissileSmokeTrail trail in Trails.Values)
             {

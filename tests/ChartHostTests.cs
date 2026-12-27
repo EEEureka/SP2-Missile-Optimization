@@ -210,19 +210,96 @@ namespace SP2MissileOptimization.Map
                     "opposite vertical edge stays fixed");
             }
             var map = Bounds();
+            var originalTarget = CameraManagerScript.Instance.MainCamera.targetTexture;
             var swap = ChartInset.SwitchButton(map).center;
             Pointer(EventType.MouseDown, swap);
             Pointer(EventType.MouseUp, swap);
             Check((bool)typeof(ChartWindow).GetField("_mapPrimary", Private).GetValue(window) && Bounds().x < 10 && Bounds().yMax <= Screen.height - 46 && Bounds().width > original.width,
                 "map corner button switches to the larger bottom-left inset above the toolbar");
+            var chart = (TacticalChart)typeof(ChartWindow).GetField("_chart", Private).GetValue(window);
+            var layer = (ChartLayer)typeof(ChartWindow).GetField("_layer", Private).GetValue(window);
+            var input = typeof(ChartWindow).GetField("_input", Private).GetValue(window);
+            var shield = (GameObject)typeof(ChartInput).GetField("_canvas", Private).GetValue(input);
+            var flight = Bounds();
+            var video = CameraManagerScript.Instance.MainCamera.targetTexture;
+            var underPopup = ChartInset.SwitchButton(flight).center;
+            chart.ChatUnderPointer = chart.ChatTyping = true;
+            Event.current.type = Event.current.rawType = EventType.MouseDown;
+            Event.current.isMouse = true;
+            Event.current.mousePosition = underPopup;
+            Call(window, "OnGUI");
+            Check(!chart.InsetUnderPointer && GUIUtility.hotControl == 0 && Event.current.type != EventType.Used,
+                "a chat above a large flight inset must receive the click before the switch button");
+            chart.ChatUnderPointer = false;
+            layer.Panel = new Rect(0, 0, 317, Screen.height);
+            layer.Popup = new Rect(317, Screen.height - underPopup.y - 10, 300, 20);
+            chart.FlightMenuAnchor = new RectTransform();
+            Poll(new Vector2(150, 200), 0);
+            Check(layer.Active && !shield.activeSelf && !ChartWindow.BlockGameMouse, "native sidebar receives input above the map");
+            void RepaintLayer()
+            {
+                var paints = layer.Paints;
+                Event.current.type = Event.current.rawType = EventType.Repaint;
+                Event.current.isMouse = false;
+                Call(window, "OnGUI");
+                Check(layer.Paints == paints + 1 && layer.Finishes == layer.Paints &&
+                    chart.LastMap == new Rect(0, 0, Screen.width, Screen.height) && chart.FlightInset == flight,
+                    "flyout must leave the map full-screen and the inset fixed throughout repaint");
+                Check(Bounds() == flight && video != originalTarget && video.ReleaseCount == 0 &&
+                    CameraManagerScript.Instance.MainCamera.targetTexture == video, "flyout changed the flight capture");
+            }
+            RepaintLayer();
+            Poll(underPopup, 0);
+            int draws = TacticalChart.Maps;
+            Event.current.type = Event.current.rawType = EventType.ScrollWheel;
+            Event.current.mousePosition = underPopup;
+            Call(window, "OnGUI");
+            Check(TacticalChart.Maps == draws, "scrolling the popup reached the map");
+            Poll(underPopup, 1);
+            Check(!ChartWindow.BlockGameMouse, "a popup outside the panel owns input over the swap button");
+            Event.current.type = Event.current.rawType = EventType.MouseDown;
+            Event.current.isMouse = true;
+            Call(window, "OnGUI");
+            Check(GUIUtility.hotControl == 0 && !chart.ChatTyping, "a popup click reached the inset or kept chat focused");
+            var exposed = underPopup - new Vector2(0, 100);
+            Poll(exposed, 1);
+            Check(!ChartWindow.BlockGameMouse, "a popup drag switched owners over the chart");
+            Poll(exposed, 0);
+            Check(!ChartWindow.BlockGameMouse, "releasing a popup drag reached the chart");
+            Poll(exposed, 0);
+            Check(ChartWindow.BlockGameMouse, "the map still receives clicks above the popup");
+            Poll(exposed, 1);
+            Poll(underPopup, 1);
+            Check(ChartWindow.BlockGameMouse, "a map drag switched owners over the popup");
+            Poll(underPopup, 0);
+            layer.Popup = default;
+            layer.Panel.width = Screen.width - 200;
+            Poll(underPopup, 0);
+            Check(!ChartWindow.BlockGameMouse, "wide native controls receive input");
+            RepaintLayer();
+            layer.Panel.width = 70;
+            Poll(new Vector2(150, 200), 0);
+            Check(ChartWindow.BlockGameMouse, "closing the panel immediately uncovers the map under its old position");
+            RepaintLayer();
+            chart.FlightMenuAnchor = null;
+            Poll(new Vector2(100, 200), 0);
+            Check(!layer.Active && shield.activeSelf && Bounds() == flight && ChartWindow.BlockGameMouse &&
+                CameraManagerScript.Instance.MainCamera.targetTexture == video, "closing a flyout restores the shield without resizing");
             title = Bounds().position + new Vector2(35, 14);
             Pointer(EventType.MouseDown, title);
             Pointer(EventType.MouseDrag, title + new Vector2(94, -86));
             Pointer(EventType.MouseUp, title + new Vector2(-94, 86));
             swap = ChartInset.SwitchButton(Bounds()).center;
+            chart.ChatTyping = true;
             Pointer(EventType.MouseDown, swap);
             Pointer(EventType.MouseUp, swap);
             Check(Bounds() == map, "flight corner button restores the independently positioned map inset");
+            Check(!chart.ChatTyping && !ChartWindow.ChatTyping, "swapping by mouse retained chat focus");
+            chart.FlightMenuAnchor = new RectTransform();
+            Poll(map.center, 0);
+            Check(!layer.Active && shield.activeSelf && CameraManagerScript.Instance.MainCamera.targetTexture == originalTarget,
+                "native menu should leave the ordinary flight view unchanged");
+            chart.FlightMenuAnchor = null;
 
             void Poll(Vector2 gui, int held)
             {
@@ -300,6 +377,40 @@ namespace SP2MissileOptimization.Map
             Key(true);
             Draw(1, 0);
             Check(camera.targetTexture == previous && ChartWindow.BlockGameMouse, "swap preserves hidden state and full-map input");
+            var chart = (TacticalChart)typeof(ChartWindow).GetField("_chart", Private).GetValue(window);
+            var layer = (ChartLayer)typeof(ChartWindow).GetField("_layer", Private).GetValue(window);
+            var chatFocus = typeof(ChartPointerHooks).GetMethod("ChatFocus", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Focused(bool native)
+            {
+                object[] args = { native };
+                chatFocus.Invoke(null, args);
+                return (bool)args[0];
+            }
+            var look = typeof(ChartPointerHooks).GetMethod("BeforeMouseLook", BindingFlags.Static | BindingFlags.NonPublic);
+            Check(!Focused(false) && Focused(true), "an idle chart changed native keyboard focus");
+            chart.ChatTyping = true;
+            Check(Focused(false) && !(bool)look.Invoke(null, null), "typing must reserve flight keys and first-person Escape");
+            Key();
+            Key(true);
+            Draw(1, 0);
+            Check(ChartWindow.ChatTyping && ChartWindow.BlockGameMouse, "typing M or Shift+M switched the view");
+            Application.isFocused = false;
+            Call(window, "Update");
+            Check(!chart.ChatTyping && !Focused(false) && (bool)look.Invoke(null, null), "app focus loss kept keyboard capture");
+            Application.isFocused = true;
+            chart.FlightMenuAnchor = new RectTransform();
+            Call(window, "Update");
+            Draw(1, 0);
+            Check(layer.Active && layer.Paints == 1 && layer.Finishes == 1 && camera.targetTexture == previous,
+                "the chart layer also repaints with the flight inset hidden");
+            chart.ChatTyping = true;
+            ui.ActiveDialog = new object();
+            Call(window, "Update");
+            Check(!layer.Active && !ChartWindow.BlockGameMouse && !chart.ChatTyping && !Focused(false),
+                "a native dialog should suspend the chart layer, mouse capture and keyboard capture");
+            ui.ActiveDialog = null;
+            Call(window, "Update");
+            Check(layer.Active, "closing the dialog failed to restore the chart under the menu");
             Key();
             Draw(1, 1);
             var video = camera.targetTexture;
@@ -308,6 +419,8 @@ namespace SP2MissileOptimization.Map
             Draw(1, 0);
             Check(camera.targetTexture == previous && video.ReleaseCount == 1, "hiding the flight inset restores its camera");
             Key(true);
+            Check(!layer.Active, "the chart layer remained over the flight view after swapping");
+            chart.FlightMenuAnchor = null;
             Key();
             Draw(1, 1);
             Check((Rect)Call(window, "Inset") == bounds, "showing the map inset preserves its bounds");

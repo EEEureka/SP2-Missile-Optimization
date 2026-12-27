@@ -5,6 +5,7 @@ using Assets.Scripts.Flight.Combat.Teams;
 using Assets.Scripts.Flight.WorldObjects.Combat.Targets;
 using Assets.Scripts.Multiplayer;
 using BepInEx.Configuration;
+using SP2MissileOptimization.Map;
 
 namespace SP2MissileOptimization.Engagement
 {
@@ -15,6 +16,7 @@ namespace SP2MissileOptimization.Engagement
         internal const string AutoModeKey = "AutoMode";
 
         private static EngagementPreferences _preferences;
+        internal static EngagementPreferences Preferences => _preferences;
         internal static ConfigEntry<bool> AutoMode { get; private set; }
 
         internal static void Bind(ConfigFile config)
@@ -64,9 +66,13 @@ namespace SP2MissileOptimization.Engagement
         internal static bool ProtectedPlayer(Target target, TargetingSystem own)
         {
             if (!(target is PlayerTarget) || NeutralPlayersAvailable) return false;
-            var teams = FlightSceneScript.Instance?.TeamAggressionManager;
-            return own == null || teams == null ||
-                teams.GetAggressionLevel(own.TeamId, target.TeamId) != AggressionLevel.Hostile;
+            var scene = FlightSceneScript.Instance;
+            var teams = scene?.TeamAggressionManager;
+            // A local classification may protect a player, never override room protection.
+            if (own == null || teams == null) return true;
+            var native = teams.GetAggressionLevel(own.TeamId, target.TeamId);
+            return native != AggressionLevel.Hostile ||
+                ChartStanding.Read(scene, own.TeamId, target, native) != AggressionLevel.Hostile;
         }
 
         internal static bool Allows(Target target, TargetingSystem own)
@@ -82,15 +88,16 @@ namespace SP2MissileOptimization.Engagement
                 return false;
             }
 
-            var aggression = FlightSceneScript.Instance != null
-                ? FlightSceneScript.Instance.TeamAggressionManager
-                : null;
+            var scene = FlightSceneScript.Instance;
+            var aggression = scene != null ? scene.TeamAggressionManager : null;
             if (aggression == null)
             {
                 return false;
             }
 
-            switch (aggression.GetAggressionLevel(own.TeamId, target.TeamId))
+            var native = aggression.GetAggressionLevel(own.TeamId, target.TeamId);
+            if (player && native != AggressionLevel.Hostile && !NeutralPlayersAvailable) return false;
+            switch (ChartStanding.Read(scene, own.TeamId, target, native))
             {
                 case AggressionLevel.Hostile:
                     return (player ? _preferences.HostilePlayers : _preferences.HostileMissiles).Value;

@@ -24,7 +24,8 @@ namespace SP2MissileSmoke
             internal static readonly int MeshColors = Shader.PropertyToID("unity_ParticleUseMeshColors");
         }
 
-        private static Mesh _unitQuad;
+        private static Mesh _unitQuad, _contrailQuad;
+        private Mesh UnitQuad => Contrail ? _contrailQuad : _unitQuad;
         private static Material _instanceMaterial;
         private bool _useInstances;
         private PuffInstance[] _instances = Array.Empty<PuffInstance>();
@@ -38,8 +39,11 @@ namespace SP2MissileSmoke
 
             try
             {
-                if (_unitQuad == null)
-                    _unitQuad = CreateUnitQuad();
+                if (UnitQuad == null)
+                {
+                    if (Contrail) _contrailQuad = CreateUnitQuad(SheetInset);
+                    else _unitQuad = CreateUnitQuad(SheetInset);
+                }
                 if (_instanceMaterial == null)
                 {
                     _instanceMaterial = new Material(_render.material) {
@@ -60,9 +64,8 @@ namespace SP2MissileSmoke
         private void DisableInstances(SmokeSceneLight light)
         {
             _useInstances = false;
-            // Only these instance bindings and the current depth fade belong to this block.
+            // WriteMesh rebinds the current atlas even if instancing fails mid-frame.
             _render.matProps.Clear();
-            if (_layered) BindAtlas(_render.matProps);
             light.BindColor(_render.matProps);
             _render.matProps.SetVector("_SoftParticleFadeParams", light.HasSceneDepth ? new Vector4(0f, 1f, 0f, 0f) : Vector4.zero);
         }
@@ -77,8 +80,15 @@ namespace SP2MissileSmoke
                 buffer = replacement;
             }
             // A slot can change atlases or move from the deferred pass to a native draw.
-            properties.SetBuffer(ParticleProperties.Instances, buffer);
-            BindAtlas(properties);
+            if (_sunlit)
+            {
+                properties.SetBuffer(SunIds.Puffs, buffer);
+                BindContrailLight(properties);
+            }
+            else properties.SetBuffer(ParticleProperties.Instances, buffer);
+            properties.SetTexture("_BaseMap", SheetTexture);
+            properties.SetVector(ParticleProperties.Sheet,
+                new Vector4(1f, SheetColumns, 1f / SheetColumns, 1f / SheetRows));
             properties.SetFloat(ParticleProperties.MeshColors, 0f);
             buffer.SetData(instances, 0, 0, count);
         }
@@ -96,6 +106,7 @@ namespace SP2MissileSmoke
             float3 baseRgb = light.BaseRgb;
             Color32 unlit = light.Tint(baseRgb, 0f, 0f, 1f);
             _nearestGlow = float.PositiveInfinity;
+            int rows = SheetRows, columns = SheetColumns;
             for (int i = 0; i < _billboards.Count; i++)
             {
                 Billboard puff = _billboards[_depthOrder[i]];
@@ -113,13 +124,12 @@ namespace SP2MissileSmoke
                     tint = light.Tint(baseRgb, illumination, puff.Heat, puff.Alpha);
                 else
                     tint.a = (byte)(math.saturate(puff.Alpha) * 255f);
+                Tile(in puff, out int row, out float frame);
                 var instance = new PuffInstance {
-                    Across = across, Up = vertical, Normal = normal, Center = puff.Center,
+                    Across = across, Up = vertical, Normal = _sunlit ? LightSection(in puff, across) : normal, Center = puff.Center,
                     Color = tint,
                     // The native flipbook numbers rows from the top of the atlas.
-                    Frame = _layered
-                        ? (SmokeLoop.Rows - 1 - puff.Variant) * SmokeLoop.Columns + puff.LoopFrame
-                        : (Rows - 1 - puff.Variant) * Frames + (Frames - 1) * puff.Age
+                    Frame = (rows - 1 - row) * columns + frame
                 };
                 // Keep the rank in the original stream until all visible trails have been prepared.
                 _instances[i] = instance;
@@ -135,19 +145,23 @@ namespace SP2MissileSmoke
                     if (depth > 0f && diameter >= SmokeLayerQuality.MinimumDiameterPixels)
                         _reductionArea[i] = diameter * (2f * scale * math.max(puff.HalfWidth, puff.Radius));
                 }
+                // Backlit silhouettes have different colours. A reduced layer
+                // must stay in front of every full-resolution face in its group.
+                if (_sunlit && routeReduced && _reductionArea[i] == 0f)
+                    _nearestGlow = math.min(_nearestGlow, puff.Depth);
             }
             var bounds = new Bounds();
             bounds.SetMinMax(lower, upper);
             return bounds;
         }
 
-        private static Mesh CreateUnitQuad()
+        private static Mesh CreateUnitQuad(float inset)
         {
             var mesh = new Mesh { name = "Missile smoke unit quad" };
             mesh.vertices = new[] { new Vector3(-1,-1,0), new Vector3(-1,1,0),
                 new Vector3(1,1,0), new Vector3(1,-1,0) };
-            mesh.uv = new[] { new Vector2(TileInset, TileInset), new Vector2(TileInset, 1f - TileInset),
-                new Vector2(1f - TileInset, 1f - TileInset), new Vector2(1f - TileInset, TileInset) };
+            mesh.uv = new[] { new Vector2(inset, inset), new Vector2(inset, 1f - inset),
+                new Vector2(1f - inset, 1f - inset), new Vector2(1f - inset, inset) };
             mesh.normals = new[] { Vector3.forward, Vector3.forward, Vector3.forward, Vector3.forward };
             var tangent = new Vector4(1f, 0f, 0f, 1f);
             mesh.tangents = new[] { tangent, tangent, tangent, tangent };
@@ -160,9 +174,12 @@ namespace SP2MissileSmoke
         {
             if (_unitQuad != null)
                 UnityEngine.Object.Destroy(_unitQuad);
+            if (_contrailQuad != null)
+                UnityEngine.Object.Destroy(_contrailQuad);
             if (_instanceMaterial != null)
                 UnityEngine.Object.Destroy(_instanceMaterial);
             _unitQuad = null;
+            _contrailQuad = null;
             _instanceMaterial = null;
         }
     }

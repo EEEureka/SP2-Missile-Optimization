@@ -13,6 +13,7 @@ namespace SP2MissileSmoke
         private static SmokePuffBatch _active;
         internal static readonly int Workers = Math.Min(8, Math.Max(1, Environment.ProcessorCount / 2));
         private readonly List<SmokePuffMesh> _pending = new List<SmokePuffMesh>(32);
+        private VolumeSmoke _volume;
         private readonly ParallelOptions _options = new ParallelOptions {
             TaskScheduler = TaskScheduler.Default,
             MaxDegreeOfParallelism = Workers
@@ -33,13 +34,37 @@ namespace SP2MissileSmoke
             _ready = true;
         }
 
+        private static bool CanSchedule => _active != null && _active._ready && _active.isActiveAndEnabled &&
+            _active._lastFlush != Time.frameCount;
+
+        internal static bool QueueVolume(MissileSmokeMesh mesh, SmokeTrailHistory history, Camera camera,
+            Unity.Mathematics.float3 origin, float glowLength, int layer)
+        {
+            if (!CanSchedule || camera == null || !MissileVisualSettings.PreferBetaSmoke) return false;
+            if (_active._volume == null) _active._volume = new VolumeSmoke();
+            bool accepted = _active._volume.Queue(mesh, history, camera, origin, glowLength, layer);
+#if SP2_SMOKE_MONITOR
+            if (accepted) SmokeMonitor.VolumeAccepted();
+#endif
+            return accepted;
+        }
+
         internal static void Schedule(SmokePuffMesh mesh, int work)
         {
             // A component added late in the frame may not receive LateUpdate until the next frame.
-            if (_active == null || !_active._ready || !_active.isActiveAndEnabled || _active._lastFlush == Time.frameCount)
+            if (!CanSchedule)
             {
+#if SP2_SMOKE_MONITOR
+                long start = SmokeMonitor.Stamp();
+#endif
                 mesh.PreparePuffs();
+#if SP2_SMOKE_MONITOR
+                long submit = SmokeMonitor.Stamp();
+#endif
                 SmokePuffMesh.SubmitFrame(null, mesh);
+#if SP2_SMOKE_MONITOR
+                SmokeMonitor.Puffs(start, submit, 1);
+#endif
                 return;
             }
             _active._work += work;
@@ -57,9 +82,20 @@ namespace SP2MissileSmoke
 
         private void LateUpdate()
         {
+            // The volume pass may requeue this frame through the release renderer.
+#if SP2_SMOKE_MONITOR
+            long start = SmokeMonitor.Stamp();
+#endif
+            _volume?.Flush(Assets.Scripts.GameWorld.Instance?.SeaLevel);
+#if SP2_SMOKE_MONITOR
+            if (_volume != null) SmokeMonitor.VolumeFlushed(start);
+#endif
             _lastFlush = Time.frameCount;
             if (_pending.Count == 0)
                 return;
+#if SP2_SMOKE_MONITOR
+            start = SmokeMonitor.Stamp();
+#endif
             try
             {
                 SmokePuffMesh.ShareLightRange(_pending);
@@ -86,7 +122,13 @@ namespace SP2MissileSmoke
                         catch (Exception) { mesh.SkipFrame(); }
                     }
                 }
+#if SP2_SMOKE_MONITOR
+                long submit = SmokeMonitor.Stamp();
+#endif
                 SmokePuffMesh.SubmitFrame(_pending);
+#if SP2_SMOKE_MONITOR
+                SmokeMonitor.Puffs(start, submit, _pending.Count);
+#endif
             }
             finally
             {
@@ -100,11 +142,19 @@ namespace SP2MissileSmoke
             _work = 0;
         }
 
-        private void OnDisable() => Clear();
+        private void OnDisable()
+        {
+            Clear();
+            _volume?.Dispose();
+            _volume = null;
+        }
 
         private void OnDestroy()
         {
             if (_active != this) return;
+#if SP2_SMOKE_MONITOR
+            SmokeMonitor.SceneEnded();
+#endif
             _active = null;
             SmokePuffMesh.ReleaseDrawSlots();
         }

@@ -13,6 +13,7 @@ $framework = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
 & $Csc /nologo /target:exe /optimize+ /langversion:7.3 "/reference:$framework/netstandard.dll" `
     "/reference:$core/BepInEx.dll" "/reference:$core/0Harmony.dll" `
     "/reference:$managed/UnityEngine.CoreModule.dll" "/out:$exe" `
+    "$src/../Map/ChartStanding.cs" "$src/../Map/ChartStandingPatch.cs" "$PSScriptRoot/ChartStandingTests.cs" `
     "$src/EngagementPreferences.cs" "$src/EngagementSettings.cs" "$src/AutoEngagementControlPatches.cs" `
     "$PSScriptRoot/MultiplayerStateDoubles.cs" "$src/HitReputationPatch.cs" "$PSScriptRoot/PlayerReputationTests.cs"
 if ($LASTEXITCODE) { throw 'Reputation tests did not compile.' }
@@ -83,4 +84,44 @@ try {
         }
     }
     Write-Host 'PASS installed sender, receiver, team lookup, player departure, reset and sync contracts'
+
+    $radar = $game.GetType('Assets.Scripts.Flight.Combat.TargetingSystem')
+    $player = $game.GetType('Assets.Scripts.Flight.FlightScenePlayer')
+    function Assert-StandingLookup($type, [string]$methodName, [string]$targetType, [int]$count) {
+        $entry = @($type.Methods | Where-Object Name -eq $methodName)
+        if ($entry.Count -ne 1 -or $entry[0].IsStatic) { throw "Missing native observer in $methodName." }
+        $body = $entry[0].Body.Instructions
+        $found = 0
+        for ($i = 1; $i -lt $body.Count; ++$i) {
+            $call = $body[$i].Operand
+            if ($call -isnot [Mono.Cecil.MethodReference] -or $call.Name -ne 'GetAggressionLevel' -or
+                $call.DeclaringType.FullName -ne $manager.FullName) { continue }
+            $id = $body[$i-1].Operand
+            if ($id.Name -ne 'get_TeamId' -or $id.DeclaringType.FullName -ne $targetType) {
+                throw "Team lookup stack changed in $methodName."
+            }
+            ++$found
+        }
+        if ($found -ne $count) { throw "Expected $count lookups in $methodName. Found $found." }
+    }
+    Assert-StandingLookup $radar 'AddTarget' 'Assets.Scripts.Flight.Combat.Target' 1
+    Assert-StandingLookup $radar 'UpdateTargets' 'Assets.Scripts.Flight.Combat.Target' 2
+    Assert-StandingLookup $player 'GetAlliesAndEnemies' $player.FullName 1
+    $scene = $game.GetType('Assets.Scripts.Flight.FlightSceneScript')
+    $left = @($scene.Methods | Where-Object Name -eq 'OnPlayerLeft')
+    $changed = @($player.Methods | Where-Object Name -eq 'OnTeamChanged')
+    if ($left.Count -ne 1 -or $left[0].Parameters[0].Name -ne 'player' -or
+        $changed.Count -ne 1 -or $changed[0].Parameters[1].Name -ne 'e' -or
+        $changed[0].Parameters[1].ParameterType.Name -ne 'TeamChangedEventArgs') {
+        throw 'Flight team lifecycle signatures changed.'
+    }
+    $notify = $game.GetType('Assets.Scripts.Multiplayer.NetworkAircraftScript').Methods |
+        Where-Object Name -eq 'NotifyTargetAlertLocal'
+    $alerts = @($notify.Body.Instructions.Operand | Where-Object {
+        $_ -is [Mono.Cecil.MethodReference] -and $_.Name -eq 'Alert' -and $_.DeclaringType.FullName -eq $radar.FullName
+    })
+    if ($alerts.Count -ne 2 -or ($alerts | Where-Object { $_.Parameters.Count -ne 1 })) {
+        throw 'Alert notifications need review for new team writes.'
+    }
+    Write-Host 'PASS installed target creation, both radar lists, ally/enemy reads, team lifecycle and lock notification'
 } finally { $game.Dispose() }

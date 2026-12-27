@@ -219,6 +219,9 @@ namespace SP2MissileSmoke
             if (soft > 0f)
             {
                 puff.Variant = 1 - pattern.Variant;
+                // Reserve Mist for a stable subset of the diffuse long-lived layer.
+                // The short core always samples a looping Veil in the contrail atlas.
+                puff.Mist = !shortLayer && pattern.Phase < .25f;
                 puff.Alpha = math.saturate(alpha * soft * (shortLayer ? 1.1f : 1f));
                 if (puff.Alpha > 1f / 255f) AddBillboard(puff, a.Profile.MaxParticleSize);
             }

@@ -63,6 +63,11 @@ namespace SP2MissileSmoke
             Flames.Clear();
         }
 
+        internal static IReadOnlyList<MachDiamondFlame> FrameFlames
+        {
+            get { BeginDrawFrame(); return Flames; }
+        }
+
         internal static void RegisterFlame(MachDiamondFlame flame)
         {
             BeginDrawFrame();
@@ -115,7 +120,8 @@ namespace SP2MissileSmoke
             {
                 var source = Sources[i];
                 if (source == null || source._camera != _camera || source._render.layer != _render.layer ||
-                    source._layered != _layered || source._light.UseHdr != _light.UseHdr ||
+                    source._layered != _layered || !ReferenceEquals(source._contrailAtlas, _contrailAtlas) ||
+                    source._light.UseHdr != _light.UseHdr || source._sunlit != _sunlit ||
                     source._flipbook != _flipbook || (!_flipbook && source._render.material != _render.material))
                     continue;
                 Merge.Add(source._depthOrder, source._billboards.Count, i);
@@ -186,17 +192,18 @@ namespace SP2MissileSmoke
                     draw.Properties.SetVector("_SoftParticleFadeParams",
                         _light.HasSceneDepth ? new Vector4(0f, 1f, 0f, 0f) : Vector4.zero);
                     UploadInstances(ref draw.Buffer, draw.Properties, _upload, items.Count);
+                    var particles = _sunlit ? _sunInstances : _instanceMaterial;
                     if (coverage > 0f)
-                        MissileSmokeLayer.Queue(_unitQuad, _instanceMaterial, draw.Properties,
+                        MissileSmokeLayer.Queue(UnitQuad, particles, draw.Properties,
                             draw.Buffer, items.Count, coverage);
                     else
                     {
                         var render = _render;
                         render.camera = _camera;
                         render.worldBounds = bounds;
-                        render.material = draw.MaterialFor(_instanceMaterial, queue);
+                        render.material = draw.MaterialFor(particles, queue);
                         render.matProps = draw.Properties;
-                        Graphics.RenderMeshPrimitives(in render, _unitQuad, 0, items.Count);
+                        Graphics.RenderMeshPrimitives(in render, UnitQuad, 0, items.Count);
                     }
                     items.Clear();
                     return;
@@ -216,7 +223,7 @@ namespace SP2MissileSmoke
                     if (_nextSlot == Slots.Count) Slots.Add(new DrawSlot());
                     draw = Slots[_nextSlot++];
                 }
-                WriteMesh(ref draw.Fallback, draw.MaterialFor(_render.material, queue),
+                WriteMesh(ref draw.Fallback, draw.MaterialFor(_sunlit ? _sunMesh : _render.material, queue),
                     items, start, math.min(maxQuads, items.Count - start));
             }
             items.Clear();

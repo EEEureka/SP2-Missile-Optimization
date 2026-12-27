@@ -8,6 +8,8 @@ using Assets.Scripts.Flight;
 using Assets.Scripts.Flight.Combat;
 using Assets.Scripts.Flight.WorldObjects.Combat.Targets;
 using Assets.Scripts.Multiplayer;
+using Assets.Scripts.Flight.Combat.Teams;
+using SP2MissileOptimization.Map;
 using Mode = Assets.Scripts.Flight.UI.FlightUIScript.MultiplayerStateType;
 
 namespace SP2MissileOptimization.Engagement
@@ -59,7 +61,7 @@ namespace SP2MissileOptimization.Engagement
 
             // Seed state directly. The fixture never needs a mounted object or an execution step.
             internal EngagementTarget Seed(OodaState state, MissileScript item, bool withRecord = true,
-                PlayerTarget target = null)
+                Target target = null)
             {
                 if (target == null) target = new PlayerTarget();
                 Registry.Add(target);
@@ -213,6 +215,70 @@ namespace SP2MissileOptimization.Engagement
             }
         }
 
+        private static void WeaponRules()
+        {
+            using (var s = new Session())
+            {
+                var radar = s.Host.Radar;
+                var target = s.Seed(OodaState.Track, null, false);
+                target.Motion.Confidence = ConfidenceTier.Reliable;
+                MissileWeaponSystem Add(string name, WeaponFunction role, float range)
+                {
+                    var group = new MissileWeaponSystem { WeaponPartName = name, WeaponFunction = role };
+                    var item = new MissileScript { MaxRange = range, Function = role, Seeker = new MissileScript() };
+                    group.Weapons.Add(new WeaponPart { Weapon = item });
+                    radar.WeaponSystems.Add(group);
+                    return group;
+                }
+                MissileWeaponSystem Pick()
+                {
+                    var args = new object[] { radar, target, 1f, null, null };
+                    var method = typeof(EngagementController).GetMethod("TryPickMissile", Private);
+                    bool picked = (bool)method.Invoke(s.Controller, args);
+                    Check(picked == (args[3] != null && args[4] != null), "Inconsistent pick result");
+                    return (MissileWeaponSystem)args[4];
+                }
+                var ground = Add("Ground", WeaponFunction.AirToSurface, 5);
+                var shortRange = Add("HHQ9B", WeaponFunction.AirToAir, 10);
+                var shared = Add("Shared", WeaponFunction.MultiRole, 15);
+                var longRange = Add("HHQ9C", WeaponFunction.AirToAir, 20);
+                var air = EngagementSettings.Preferences.WeaponsFor("055", false);
+                var surface = EngagementSettings.Preferences.WeaponsFor("055", true);
+                var names = new List<string> { "HHQ9B", "Shared", "HHQ9C" };
+                Check(Pick() == shortRange, "Default air mode picked a surface-only group");
+                air.Toggle("HHQ9B", names);
+                Check(Pick() == shared, "Disabled short-range group won selection");
+                var mixed = (MissileScript)shared.Weapons[0].Weapon;
+                mixed.Function = WeaponFunction.AirToSurface;
+                Check(Pick() == longRange, "A mixed group supplied a missile with the wrong role");
+                mixed.Function = WeaponFunction.MultiRole;
+                air.Toggle("Shared", names);
+                air.Toggle("HHQ9C", names);
+                Check(Pick() == null, "Empty air list allowed a launch");
+                radar.Mode = TargetingSystem.TargetingSystemMode.AirToGround;
+                Check(Pick() == ground, "Air restrictions leaked into surface mode");
+                surface.Toggle("Ground", new List<string> { "Ground", "Shared" });
+                Check(Pick() == shared, "Multi-role group was lost after switching modes");
+                radar.Mode = TargetingSystem.TargetingSystemMode.Off;
+                Check(Pick() == null, "Silent radar acquired a weapon");
+            }
+            foreach (string stage in new[] { "TrackTicket", "Launch" })
+            using (var s = new Session())
+            {
+                var entry = s.Seed(OodaState.Queued, new MissileScript());
+                var live = s.Seed(OodaState.InFlight, new MissileScript());
+                var rules = EngagementSettings.Preferences.WeaponsFor("055", false);
+                rules.Toggle("fixture", new List<string> { "fixture" });
+                var args = stage == "TrackTicket" ? new object[] { entry, 1f } : new object[] { s.Host.Radar, 1f, .1f };
+                typeof(EngagementController).GetMethod(stage, Private).Invoke(s.Controller, args);
+                typeof(EngagementController).GetMethod("TrackTicket", Private).Invoke(s.Controller, new object[] { live, 1f });
+                Check(entry.Ticket == 0 && Field<IDictionary>(s.Controller, "_reserved").Count == 0 &&
+                    s.Controller.AssignmentCount == 1 && live.Ticket != 0 && live.State == OodaState.InFlight,
+                    stage + " must revoke a disabled queue entry while preserving in-flight attempts");
+            }
+            Console.WriteLine("PASS auto missile filters, mixed groups, queued cancellation and launch recheck");
+        }
+
         private static void ReceiptAndTimeout()
         {
             using (var s = new Session())
@@ -348,8 +414,34 @@ namespace SP2MissileOptimization.Engagement
             Console.WriteLine("PASS offline, host, client, empty lobby, transitions, reputation, queued state and EMCON");
         }
 
+        private static void ReclassifyQueuedContacts()
+        {
+            using (var s = new Session())
+            {
+                s.Scene.LocalPlayer.TeamId = s.Host.Radar.TeamId = 1;
+                var pilot = new PlayerTarget { TeamId = 2 };
+                pilot.Player.TeamId = 2;
+                pilot.Player.Aircraft.Player = pilot.Player;
+                var weapon = new EnemyWeaponMissileTarget { TeamId = 2, Missile = new MissileScript {
+                    PartScript = new Assets.Scripts.Craft.Parts.PartScript { Aircraft = pilot.Player.Aircraft } } };
+                s.Seed(OodaState.Queued, new MissileScript(), target: pilot);
+                s.Seed(OodaState.Queued, new MissileScript(), target: weapon);
+                Check(s.Host.Find(pilot) != null && s.Host.Find(weapon) != null && s.Controller.AssignmentCount == 2,
+                    "Queued contacts missing before reclassification");
+                Check(ChartStanding.Set(s.Scene.LocalPlayer, pilot, AggressionLevel.Friendly) &&
+                    s.Host.Find(pilot) == null && s.Host.Find(weapon) == null,
+                    "A newly friendly contact remained eligible before the next update");
+                s.Tick(1);
+                Check(s.Host.Count == 0 && s.Controller.AssignmentCount == 0 &&
+                    Field<IDictionary>(s.Controller, "_reserved").Count == 0,
+                    "Reclassification left a pending task or reservation");
+            }
+        }
+
         public static void Main()
         {
+            WeaponRules();
+            ReclassifyQueuedContacts();
             NeutralPlayerRestrictions();
             ExceptionalExit();
             EndDuringSilence();

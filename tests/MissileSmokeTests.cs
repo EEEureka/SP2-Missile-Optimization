@@ -268,7 +268,7 @@ namespace SP2MissileSmoke
             var random = new Unity.Mathematics.Random(329u);
             float[] edgeCases = { 0f, -0f, float.NaN, float.PositiveInfinity, float.NegativeInfinity,
                 -12f, -1f, 8f, -12f, 8f, float.NaN };
-            foreach (int count in new[] { 0, 1, 11, 4097, 17, 2048 })
+            foreach (int count in new[] { 0, 1, 11, 4097, 17, 2048, 1023, 1024, 21034 })
             {
                 var depths = new float[count];
                 var expected = new int[count];
@@ -285,6 +285,10 @@ namespace SP2MissileSmoke
                 order.Sort(count);
                 for (int i = 0; i < count; i++)
                     Check(order[i] == expected[i], "smoke transparency order changed");
+                for (int i = 0; i < count; i++) order.Add(i, depths[i]);
+                order.SortSequential(count);
+                for (int i = 0; i < count; i++)
+                    Check(order[i] == expected[i], "volume sort changed depth or tie order");
             }
         }
 
@@ -350,6 +354,47 @@ namespace SP2MissileSmoke
                 Check(3000 <= behind && flame < front && front < 4000, "Smoke and flame queues overlap");
             }
             Console.WriteLine("PASS crossing smoke, camera reversal, overlap with flame centers and late compositing");
+        }
+
+        private static void CheckCloseUpCoverage()
+        {
+            float high = SmokeLayerQuality.SampleScale(VolumeQuality.High);
+            float balanced = SmokeLayerQuality.SampleScale(VolumeQuality.Balanced);
+            float performance = SmokeLayerQuality.SampleScale(VolumeQuality.Performance);
+            Check(high == 1f && high > balanced && balanced > performance && performance > 0f,
+                "Volume quality must decrease depth sampling without disabling smoke");
+            foreach (float divisor in new[] { 2f, 2.5f, 3f, 4f })
+            {
+                float mid = SmokeLayerQuality.LayerDivisor(VolumeQuality.Balanced, divisor);
+                float low = SmokeLayerQuality.LayerDivisor(VolumeQuality.Performance, divisor);
+                Check(SmokeLayerQuality.LayerDivisor(VolumeQuality.High, divisor) == divisor &&
+                    divisor < mid && mid < low && low <= 6f, "Invalid smoke layer scaling");
+            }
+            Check(SmokeLayerQuality.LayerDivisor(VolumeQuality.Performance, 1f) == 1f,
+                "Do not downsample direct layers");
+            const int pixels = 2560 * 1600;
+            Check(SmokeLayerQuality.NeedsTiles(3900, 1.1f, pixels, false) &&
+                SmokeLayerQuality.NeedsTiles(3900, .8f, pixels, true) &&
+                !SmokeLayerQuality.NeedsTiles(3900, .8f, pixels, false),
+                "Whole trails must use local flame masks with hysteresis");
+            Check(!SmokeLayerQuality.NeedsTiles(30000, 1.1f, pixels, false) &&
+                !SmokeLayerQuality.NeedsTiles(3900, 1.1f, 800*600, false) &&
+                !SmokeLayerQuality.NeedsTiles(320, 3.9f, pixels, false) &&
+                SmokeLayerQuality.NeedsTiles(320, 3.1f, pixels, true),
+                "Keep the normal tile threshold on small views, short trails and distant strands");
+            bool Layer(float diameter, int count, bool wasActive)
+            {
+                float area = 0f;
+                for (int i = 0; i < count; ++i)
+                    if (SmokeLayerQuality.NeedsCloseUp(diameter, ref area, wasActive)) return true;
+                return false;
+            }
+            Check(!Layer(30f, 2000, true), "Distant strands must stay at native resolution");
+            Check(Layer(481f, 1, false), "A single large span must still trigger close-up mode");
+            Check(Layer(65f, 90, false), "Overlapping medium spans did not trigger close-up mode");
+            Check(!Layer(55f, 90, false) && Layer(55f, 90, true) && !Layer(45f, 90, true),
+                "Zooming near the threshold should not toggle the layer every frame");
+            Console.WriteLine("PASS projected smoke area, distant strands and zoom hysteresis");
         }
 
         private static void CheckSmokeFrustum()
@@ -558,6 +603,7 @@ namespace SP2MissileSmoke
             Console.WriteLine("PASS layered smoke timing, loop interpolation, distortion and strip resets");
             CheckSmokeDepthOrder();
             CheckCrossingSmoke();
+            CheckCloseUpCoverage();
             CheckSmokeFrustum();
             CheckHotExhaust();
             CheckNozzleLight();

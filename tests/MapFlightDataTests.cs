@@ -29,6 +29,7 @@ internal static class MapFlightDataTests
         try
         {
             CheckContacts(reader, scene, craft);
+            CheckStanding();
             CheckLinkSources(craft);
             CheckInventory(reader, craft.TargetingSystem);
             CheckFlightChanges(reader, scene, craft);
@@ -76,6 +77,59 @@ internal static class MapFlightDataTests
         Check(removed == player && contacts[0].Instance == otherLife, "old and new aircraft with the same name");
         scene.TargetRegistry.Unregister(bomb);
         Check(removed == bomb, "bomb removal reaches chart");
+    }
+
+    private static void CheckStanding()
+    {
+        var scene = new FlightSceneScript();
+        var own = scene.LocalPlayer;
+        own.TeamId = 1;
+        var craft = new Aircraft();
+        scene.Load(craft);
+        var radar = craft.TargetingSystem;
+        radar.TeamId = own.TeamId;
+        var owner = new FlightScenePlayer { TeamId = 2 };
+        var pilot = new PlayerTarget { Name = "Pilot", Player = owner, TeamId = 2 };
+        var other = new PlayerTarget { Name = "Pilot", Player = new FlightScenePlayer { TeamId = 2 }, TeamId = 2 };
+        var aircraft = new Aircraft { Player = owner };
+        var weapon = new EnemyWeaponMissileTarget { TeamId = 2,
+            Missile = new MissileScript { PartScript = new Part { Aircraft = aircraft } } };
+        foreach (Target target in new Target[] { pilot, other, weapon })
+            radar.Targets.Add(new TrackedTarget { Target = target, AggressionLevel = AggressionLevel.Hostile });
+        var contacts = new List<MapContact>();
+        using (var reader = new MapFlightData(scene))
+        {
+            Check(ChartStanding.Set(own, pilot, AggressionLevel.Friendly), "mark live pilot");
+            Check(!ChartStanding.Set(own, weapon, AggressionLevel.Hostile), "missile cannot be reclassified");
+            reader.ReadContacts(contacts);
+            Check(contacts[0].Reputation == AggressionLevel.Friendly && contacts[2].Reputation == AggressionLevel.Friendly &&
+                contacts[1].Reputation == AggressionLevel.Friendly, "other pilots on the same team must share a mark");
+            weapon.LaunchPlayer = owner;
+            aircraft.Player = other.Player;
+            ChartStanding.Set(own, pilot, AggressionLevel.Neutral);
+            reader.ReadContacts(contacts);
+            Check(contacts[2].Reputation == AggressionLevel.Neutral, "a replacement pilot cannot take the missile");
+            ChartStanding.Set(own, other, null);
+            reader.ReadContacts(contacts);
+            Check(contacts[0].Reputation == AggressionLevel.Hostile && contacts[2].Reputation == AggressionLevel.Hostile,
+                "reset from a teammate restores original tracks");
+            ChartStanding.Set(own, pilot, AggressionLevel.Neutral);
+            owner.TeamId = pilot.TeamId = own.TeamId;
+            reader.ReadContacts(contacts);
+            Check(contacts[2].Reputation == AggressionLevel.Friendly && !ChartStanding.CanSet(own, pilot),
+                "missile follows a team change and teammates cannot be edited");
+            owner.TeamId = pilot.TeamId = 2;
+            Check(ChartStanding.Choice(own, pilot) == AggressionLevel.Neutral,
+                "team lost its mark while another member stayed");
+            pilot.Visible = false;
+            Check(!ChartStanding.Set(own, pilot, AggressionLevel.Friendly), "hidden target rejected");
+            pilot.Visible = true;
+            pilot.IsDead = true;
+            Check(!ChartStanding.CanSet(own, pilot), "dead target rejected");
+            pilot.IsDead = false;
+            owner.IsUnloaded = true;
+            Check(!ChartStanding.CanSet(own, pilot), "unloaded player rejected");
+        }
     }
 
     private static void CheckLinkSources(Aircraft craft)

@@ -51,6 +51,9 @@ namespace SP2MissileOptimization
                 throw;
             }
             _newsHarmony = PluginNewsPatches.Install(Config);
+#if SP2_SMOKE_MONITOR
+            if (_smokeInstalled) TryInstall(() => gameObject.AddComponent<SmokeMonitor>());
+#endif
             TryInstall(() => _harmony.CreateClassProcessor(typeof(Hud.MissileHudPatch)).Patch());
             TryInstall(() => _harmony.CreateClassProcessor(typeof(Map.ChartInsetBinding)).Patch());
             TryInstall(() =>
@@ -64,6 +67,7 @@ namespace SP2MissileOptimization
             TryInstall(() => _splash = Water.MissileSplashHost.Install(gameObject, _harmony));
             TryInstall(() => _harmony.CreateClassProcessor(typeof(Engagement.PlayerReputationPatch)).Patch());
             TryInstall(() => _harmony.CreateClassProcessor(typeof(Engagement.HitReputationPatch)).Patch());
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(Map.ChartStandingPatch)).Patch());
             TryInstall(InstallEngagement);
             TryInstall(() =>
             {
@@ -164,6 +168,7 @@ namespace SP2MissileOptimization
             MissileVisualSettings.BindConfig(Config);
             _smokeInstalled = true;
             _harmony.CreateClassProcessor(typeof(MissileVisualSettingsPatch)).Patch();
+            TryInstall(() => _harmony.CreateClassProcessor(typeof(SmokeTrailDropdownPatch)).Patch());
             MissileSmokeLayer.Install(_harmony);
         }
 
@@ -182,10 +187,14 @@ namespace SP2MissileOptimization
 
         private void OnDestroy()
         {
+#if SP2_SMOKE_MONITOR
+            SmokeMonitor.Shutdown();
+#endif
             if (_chartWindow != null) { _chartWindow.enabled = false; Destroy(_chartWindow); _chartWindow = null; }
             if (_splash != null) { _splash.enabled = false; Destroy(_splash); _splash = null; }
             if (_newsHarmony != null) PluginNewsPatches.Shutdown(_newsHarmony);
             Engagement.LocalAiEventDelivery.Enabled = false;
+            Map.ChartStanding.Clear(Assets.Scripts.Flight.FlightSceneScript.Instance?.LocalPlayer);
             GuidanceInstalled = false;
             _harmony?.UnpatchSelf();
             _harmony = null;

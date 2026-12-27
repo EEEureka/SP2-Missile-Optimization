@@ -26,6 +26,38 @@ namespace SP2MissileSmoke
         }
 
         internal void Sort(int count) => Array.Sort(_keys, 0, count);
+
+        private int[] _bins;
+        private ulong[] _scratch;
+
+        // Volume spans arrive in index order. A stable radix sort on just
+        // the high half preserves the original tie-break for equal depths.
+        internal void SortSequential(int count)
+        {
+            if (count < 1024) { Sort(count); return; }
+            if (_bins == null) _bins = new int[256];
+            if (_scratch == null || _scratch.Length < count) _scratch = new ulong[_keys.Length];
+            var src = _keys;
+            var dst = _scratch;
+            for (int shift = 32; shift < 64; shift += 8)
+            {
+                Array.Clear(_bins, 0, 256);
+                for (int i = 0; i < count; ++i) ++_bins[(int)(src[i] >> shift) & 255];
+                int offset = 0;
+                for (int b = 0; b < 256; ++b)
+                {
+                    int bucket = _bins[b];
+                    _bins[b] = offset;
+                    offset += bucket;
+                }
+                for (int i = 0; i < count; ++i)
+                {
+                    ulong key = src[i];
+                    dst[_bins[(int)(key >> shift) & 255]++] = key;
+                }
+                var swap = src; src = dst; dst = swap;
+            }
+        }
     }
 
     // Merge the already sorted trails without sorting all particles again on the main thread.

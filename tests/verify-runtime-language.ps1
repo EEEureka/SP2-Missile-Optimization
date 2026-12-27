@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$GameDir,
     [string]$PluginPath = (Join-Path $PSScriptRoot '../bin/SP2MissileOptimization.dll')
 )
@@ -10,6 +10,11 @@ try {
     $required = @{
         'SP2MissileOptimization.UpdateSettings' = @('Plugin Updates', 'Plugin Update Notices')
         'SP2MissileOptimization.Map.ChartInsetBinding' = @('Toggle Picture-in-Picture')
+        'SP2MissileSmoke.MissileVisualSettings' = @(
+            'Smoke Trail', 'Layered Puffs', 'Volumetric Smoke', 'Soft Contrail'
+            'Smoke Quality', 'Performance', 'Balanced', 'High'
+            'Mach Diamond Flame', 'Smoke LOD Threshold'
+        )
     }
     $bilingual = @('SP2MissileOptimization.Map.TacticalChart', 'SP2MissileOptimization.Map.ChartTrack',
         'SP2MissileOptimization.Map.MapContact')
@@ -20,7 +25,7 @@ try {
             foreach ($op in $method.Body.Instructions) {
                 if ($op.OpCode.Name -eq 'ldstr') {
                     if ($op.Operand -match '[\u3400-\u9fff\uf900-\ufaff]') {
-                        throw "Chinese text outside the bilingual chart in $($method.FullName)"
+                        throw "Unexpected Chinese text in $($method.FullName)"
                     }
                     if ($required.ContainsKey($type.FullName)) {
                         $required[$type.FullName] = @($required[$type.FullName] -cne $op.Operand)
@@ -33,7 +38,7 @@ try {
         }
     }
     foreach ($entry in $required.GetEnumerator()) {
-        if ($entry.Value.Count) { throw "Missing English text in $($entry.Key) ($($entry.Value -join ', '))" }
+        if ($entry.Value.Count) { throw "Missing UI text in $($entry.Key) ($($entry.Value -join ', '))" }
     }
-    Write-Host 'PASS English settings and shortcut, no Chinese UI strings or system language lookups outside the bilingual chart'
+    Write-Host 'PASS bilingual chart, English settings and shortcut, no extra device language lookups'
 } finally { $module.Dispose() }

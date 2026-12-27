@@ -7,6 +7,7 @@ using Assets.Scripts.Flight.Combat;
 using Assets.Scripts.Flight.Combat.Teams;
 using Assets.Scripts.Multiplayer;
 using HarmonyLib;
+using SP2MissileOptimization.Map;
 
 namespace SP2MissileOptimization.Engagement
 {
@@ -35,8 +36,18 @@ namespace SP2MissileOptimization.Engagement
         private static void ApplyReputation(TeamAggressionManager manager, ushort otherTeam, ushort sourceTeam,
             AggressionLevel level, ITargetLockSource source)
         {
-            var local = FlightSceneScript.Instance?.LocalPlayer;
-            if (level == AggressionLevel.Hostile && local != null && ReferenceEquals(source?.Player, local)) return;
+            var scene = FlightSceneScript.Instance;
+            var local = scene?.LocalPlayer;
+            if (level == AggressionLevel.Hostile && local != null)
+            {
+                var observer = source?.Player;
+                if (ReferenceEquals(observer, local)) return;
+                // A locally owned AI may acquire a new target because of a chart
+                // choice. Its tracking notification must not publish that choice.
+                if (ReferenceEquals(manager, scene.TeamAggressionManager) &&
+                    ChartStandingPatch.Observes(local, observer) && observer.TeamId == sourceTeam &&
+                    ChartStanding.Between(local, sourceTeam, otherTeam).HasValue) return;
+            }
             manager.SetAggressionLevel(otherTeam, sourceTeam, level);
         }
     }

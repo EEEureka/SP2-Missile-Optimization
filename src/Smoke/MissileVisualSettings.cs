@@ -9,19 +9,30 @@ using SP2MissileOptimization;
 
 namespace SP2MissileSmoke
 {
+    internal enum SmokeTrailStyle { Legacy, Volume, Contrail }
+
     internal sealed class MissileVisualSettings : SettingsCategory
     {
         private const string Section = "MissileSmoke";
         private readonly ConfigFile _config;
         private readonly ConfigEntry<bool> _customFlame;
+        private readonly ConfigEntry<SmokeTrailStyle> _trail;
+        private readonly ConfigEntry<int> _betaQuality;
         private readonly ConfigEntry<float> _turbulence, _firstStage, _secondStage, _lifetime, _lodPercent;
 
         internal static MissileVisualSettings Instance { get; private set; }
+        private static SmokeTrailStyle ActiveTrail => Instance?._trail.Value ?? SmokeTrailStyle.Volume;
+        internal static bool UseContrailMaterial => ActiveTrail == SmokeTrailStyle.Contrail;
+        internal static float SmokeLifetime => Instance?.Appearance.Lifetime ?? MissileSmokePreset.LifetimeSeconds;
+        internal static bool PreferBetaSmoke => ActiveTrail == SmokeTrailStyle.Volume;
+        internal static VolumeQuality BetaQuality => (VolumeQuality)(Instance?._betaQuality.Value ?? (int)VolumeQuality.High);
         internal bool CustomFlame => _customFlame.Value;
         internal float Turbulence => Read(_turbulence);
         internal float LodThreshold => Read(_lodPercent) * 0.01f;
         internal SmokeAppearance Appearance => new SmokeAppearance(Read(_firstStage), Read(_secondStage), Read(_lifetime));
 
+        private EnumSetting<SmokeTrailStyle> TrailSelector { get; set; }
+        private NumericSetting<int> BetaQualitySlider { get; set; }
         private BoolSetting FlameToggle { get; set; }
         private NumericSetting<float> TurbulenceSlider { get; set; }
         private NumericSetting<float> FirstStageSlider { get; set; }
@@ -32,6 +43,10 @@ namespace SP2MissileSmoke
         private MissileVisualSettings(ConfigFile config) : base(Plugin.PluginName)
         {
             _config = config;
+            _trail = BindTrail(config);
+            _betaQuality = config.Bind(Section, "BetaSmokeQuality", (int)VolumeQuality.High,
+                new ConfigDescription("Applies only to Volumetric Smoke. Choose Performance (0), Balanced (1), or High (2).",
+                    new AcceptableValueRange<int>((int)VolumeQuality.Performance, (int)VolumeQuality.High)));
             _customFlame = config.Bind(Section, "UseMachDiamondFlame", true,
                 "Use the Mach diamond exhaust flame. Turn off to use the game's default flame.");
             _turbulence = Bind("Turbulence", MissileSmokePreset.Turbulence, 0f, 40f, "Additional turbulence speed for smoke puffs, in meters per second.");
@@ -49,8 +64,37 @@ namespace SP2MissileSmoke
 
         internal static void Shutdown() => Instance = null;
 
+        private static ConfigEntry<SmokeTrailStyle> BindTrail(ConfigFile config)
+        {
+            // Read the two earlier preferences without writing temporary keys to disk.
+            // BepInEx gives an existing SmokeTrail entry precedence over the migrated default.
+            bool save = config.SaveOnConfigSet;
+            SmokeTrailStyle initial;
+            config.SaveOnConfigSet = false;
+            try
+            {
+                var volume = config.Bind(Section, "PreferBetaSmoke", true);
+                var texture = config.Bind(Section, "SmokeMaterial", 0);
+                initial = texture.Value == 1 ? SmokeTrailStyle.Contrail :
+                    volume.Value ? SmokeTrailStyle.Volume : SmokeTrailStyle.Legacy;
+                config.Remove(volume.Definition);
+                config.Remove(texture.Definition);
+            }
+            finally { config.SaveOnConfigSet = save; }
+            var trail = config.Bind(Section, "SmokeTrail", initial,
+                "Layered Puffs form a smooth trail. Volumetric Smoke adds depth. Soft Contrail has wispy edges.");
+            if (!System.Enum.IsDefined(typeof(SmokeTrailStyle), trail.Value)) trail.Value = initial;
+            return trail;
+        }
+
         protected override void InitializeSettings()
         {
+            TrailSelector = CreateEnum<SmokeTrailStyle>("Smoke Trail", "smokeTrail")
+                .SetDefault(_trail.Value).SetDisplayOrder(-2).SetDescription(_trail.Description.Description);
+            BetaQualitySlider = CreateNumeric("Smoke Quality", (int)VolumeQuality.Performance,
+                (int)VolumeQuality.High, 1, "betaSmokeQuality")
+                .SetDefault(_betaQuality.Value).SetDisplayOrder(-1).SetDescription(_betaQuality.Description.Description)
+                .SetDisplayFormatter(QualityName);
             FlameToggle = CreateBool("Mach Diamond Flame", "useMachDiamondFlame")
                 .SetDefault(CustomFlame).SetDisplayOrder(0).SetDescription(_customFlame.Description.Description);
             TurbulenceSlider = Slider("Smoke Turbulence", _turbulence, 0.01f, " m/s", 1);
@@ -66,6 +110,8 @@ namespace SP2MissileSmoke
             _config.SaveOnConfigSet = false;
             try
             {
+                _trail.Value = TrailSelector.Value;
+                _betaQuality.Value = BetaQualitySlider.Value;
                 _customFlame.Value = FlameToggle.Value;
                 _turbulence.Value = TurbulenceSlider.Value;
                 _firstStage.Value = FirstStageSlider.Value;
@@ -76,6 +122,26 @@ namespace SP2MissileSmoke
                 HasUnsavedChanges = false;
             }
             finally { _config.SaveOnConfigSet = saveOnChange; }
+        }
+
+        internal static string TrailName(SmokeTrailStyle value)
+        {
+            switch (value)
+            {
+                case SmokeTrailStyle.Legacy: return "Layered Puffs";
+                case SmokeTrailStyle.Contrail: return "Soft Contrail";
+                default: return "Volumetric Smoke";
+            }
+        }
+
+        private static string QualityName(int value)
+        {
+            switch ((VolumeQuality)value)
+            {
+                case VolumeQuality.Performance: return "Performance";
+                case VolumeQuality.Balanced: return "Balanced";
+                default: return "High";
+            }
         }
 
         private ConfigEntry<float> Bind(string key, float defaultValue, float min, float max, string description) =>

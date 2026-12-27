@@ -2,7 +2,10 @@ param(
     [Parameter(Mandatory)][string]$GameDir,
     [Parameter(Mandatory)][string]$Csc,
     [string]$ReleaseVersion,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'),
+    [string]$UnityPath,
+    [switch]$CodeOnly,
+    [switch]$SmokeMonitor
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,14 +23,31 @@ $references += @(Get-ChildItem -LiteralPath $managed -Filter 'UnityEngine*.dll' 
 $references += (Join-Path $core 'BepInEx.dll'), (Join-Path $core '0Harmony.dll')
 $atlas = Join-Path $PSScriptRoot 'assets\missile-smoke-puffs.png'
 $trailLoops = Join-Path $PSScriptRoot 'assets\sp2-trail-loops.png'
+$contrail = Join-Path $PSScriptRoot 'assets\IceClouds.png'
 $splashAtlas = Join-Path $PSScriptRoot 'assets\splash-v2.png'
-foreach ($file in @($Csc, $atlas, $trailLoops, $splashAtlas) + $references) {
+foreach ($file in @($Csc, $atlas, $trailLoops, $contrail, $splashAtlas) + $references) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required file missing: $file" }
 }
 
 $bin = [IO.Path]::GetFullPath($OutputDirectory)
+if ($SmokeMonitor) {
+    if ($ReleaseVersion) { throw 'SmokeMonitor is for local development only. Omit ReleaseVersion.' }
+    $bin = Join-Path $bin 'monitor'
+    Write-Warning 'Local smoke monitor enabled. Do not distribute this DLL.'
+}
+if ($CodeOnly) {
+    if ($ReleaseVersion -or $UnityPath) { throw 'CodeOnly checks cannot use ReleaseVersion or UnityPath.' }
+    $bin = Join-Path $bin 'codecheck'
+    Write-Warning 'CodeOnly checks omit the smoke bundle. Do not deploy this DLL.'
+}
+else {
+    $shaderBuild = Join-Path $PSScriptRoot 'build-shader.ps1'
+    if ($UnityPath) { & $shaderBuild -UnityPath $UnityPath }
+    & $shaderBuild -VerifyOnly
+    $smokeBundle = Join-Path $PSScriptRoot 'assets\sp2-smoke-windows.bundle'
+}
 New-Item -ItemType Directory -Path $bin -Force | Out-Null
-if (-not $ReleaseVersion -and (Get-Command git -ErrorAction SilentlyContinue)) {
+if (-not $CodeOnly -and -not $SmokeMonitor -and -not $ReleaseVersion -and (Get-Command git -ErrorAction SilentlyContinue)) {
     $repo = git -C $PSScriptRoot rev-parse --show-toplevel 2>$null
     if ($LASTEXITCODE -eq 0 -and $repo -and [IO.Path]::GetFullPath($repo) -eq $PSScriptRoot) {
         $dirty = git -C $PSScriptRoot status --porcelain
@@ -55,8 +75,12 @@ $output = Join-Path $bin 'SP2MissileOptimization.dll'
 $arguments = @('/nologo', '/target:library', '/optimize+', '/deterministic+', '/langversion:7.3', '/nostdlib+',
     "/pathmap:$PSScriptRoot=.", "/out:$output", "/resource:$atlas,SP2MissileSmoke.Puffs.png",
     "/resource:$trailLoops,SP2MissileSmoke.TrailLoops.png",
+    "/resource:$contrail,SP2MissileSmoke.IceClouds.png",
     "/resource:$splashAtlas,SP2MissileOptimization.Water.SplashV2.png")
+if (-not $CodeOnly) { $arguments += "/resource:$smokeBundle,SP2MissileSmoke.Volume.bundle" }
+if ($SmokeMonitor) { $arguments += '/define:SP2_SMOKE_MONITOR' }
 $arguments += @($references | ForEach-Object { "/reference:$_" })
+$arguments += (Join-Path $PSScriptRoot 'shader-project\Assets\TrailVolumeGpu.cs')
 $arguments += (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' -File -Recurse | Sort-Object FullName).FullName
 $arguments += $versionSource
 & $Csc @arguments

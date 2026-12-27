@@ -8,17 +8,9 @@ namespace SP2MissileSmoke
     internal static class MissileNozzleLights
     {
         private static readonly float FadeDistance = math.sqrt(MissileSmokePreset.NozzleLightRangeSquared);
-        private static readonly float InverseCellSize = 1f / FadeDistance;
         private static readonly List<Light> Active = new List<Light>();
-        private static readonly Dictionary<int3, int> Cells = new Dictionary<int3, int>();
-        private static readonly List<LightSample> Samples = new List<LightSample>();
+        private static readonly NozzleLightField Field = new NozzleLightField();
         private static int _frame = -1;
-
-        private struct LightSample
-        {
-            internal float3 Position;
-            internal int Next;
-        }
 
         internal static Light Start(Transform nozzle, Vector3 forward, float diameter)
         {
@@ -53,57 +45,22 @@ namespace SP2MissileSmoke
             }
         }
 
-        private static int3 CellAt(float3 position) => (int3)math.floor(position * InverseCellSize);
-
-        private static void AddSample(float3 position)
-        {
-            int3 min = CellAt(position - FadeDistance), max = CellAt(position + FadeDistance);
-            for (int z = min.z; z <= max.z; z++)
-            for (int y = min.y; y <= max.y; y++)
-            for (int x = min.x; x <= max.x; x++)
-            {
-                var cell = new int3(x, y, z);
-                int next = Cells.TryGetValue(cell, out int index) ? index : -1;
-                Cells[cell] = Samples.Count;
-                Samples.Add(new LightSample { Position = position, Next = next });
-            }
-        }
-
         internal static bool Prepare()
         {
-            if (_frame == Time.frameCount)
-                return Cells.Count != 0;
+            if (_frame == Time.frameCount) return !Field.Empty;
             _frame = Time.frameCount;
-            Cells.Clear();
-            Samples.Clear();
+            Field.Clear();
             foreach (var light in Active)
             {
-                if (light == null || !light.isActiveAndEnabled)
-                    continue;
-                float3 position = light.transform.position;
-                if (!math.all(math.isfinite(position)))
-                    continue;
-                AddSample(position);
+                if (light != null && light.isActiveAndEnabled)
+                    Field.Add(light.transform.position, light.intensity, light.range);
             }
-            return Cells.Count != 0;
+            return !Field.Empty;
         }
 
-        internal static float Sample(float3 position)
-        {
-            if (!Cells.TryGetValue(CellAt(position), out int index))
-                return 0f;
-            float energy = 0f;
-            while (index >= 0)
-            {
-                var sample = Samples[index];
-                index = sample.Next;
-                float x = position.x - sample.Position.x;
-                float y = position.y - sample.Position.y;
-                float z = position.z - sample.Position.z;
-                float distanceSq = x*x + y*y + z*z;
-                energy += MissileSmokePreset.NozzleSmokeEnergy(distanceSq);
-            }
-            return energy / (1f + energy);
-        }
+        // Only the main thread reads Unity lights. The volume workers share the same
+        // immutable snapshot as the puff renderer until all preparation jobs have joined.
+        internal static NozzleLightField VolumeField() => Prepare() ? Field : null;
+        internal static float Sample(float3 position) => Field.Sample(position);
     }
 }

@@ -1,0 +1,12 @@
+/Library/
+/Logs/
+/Temp/
+/UserSettings/
+/ProjectSettings/*
+!/ProjectSettings/ProjectVersion.txt
+/Assets/Generated/
+/Assets/*.asset
+*.meta
+*.csproj
+*.sln
+*.slnx

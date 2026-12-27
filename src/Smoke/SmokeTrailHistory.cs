@@ -54,6 +54,15 @@ namespace SP2MissileSmoke
 
         internal float NozzleWidth => Width * EmitterScale;
 
+        // Estimate the width of a developed roll once. Scaling by the current
+        // radius would shift the pattern along the whole trail every frame.
+        internal float VolumeRollScale()
+        {
+            float stop = HasExhaustMotion ? PoweredExhaustSpeed / ExhaustDeceleration : 0f;
+            float radius = WidthAt(math.min(4f, Lifetime), stop) * .36f;
+            return 1f / math.max(1f, radius / 9.25f);
+        }
+
         internal float WidthAt(float age, float exhaustStopAge = 0f)
         {
             if (exhaustStopAge <= 0f)
@@ -163,9 +172,52 @@ namespace SP2MissileSmoke
             private static float SmoothIntegral(float t) => t*t*t*(1f - 0.5f*t);
         }
 
-        private readonly List<Knot> _knots = new List<Knot>(64);
-        internal IReadOnlyList<Knot> Sections => _knots;
+        // Simultaneously launched trails reach each capacity boundary together.
+        // Grow in small pages, keeping existing parcels in place when the oldest expires.
+        internal sealed class KnotBuffer
+        {
+            private const int PageSize = 32;
+            private readonly Knot[][] _pages = new Knot[Capacity/PageSize][];
+            private int _first;
+            internal int Count { get; private set; }
+
+            internal ref Knot this[int index]
+            {
+                get
+                {
+                    if ((uint)index >= (uint)Count) throw new System.ArgumentOutOfRangeException(nameof(index));
+                    int slot = (_first+index) & (Capacity-1);
+                    return ref _pages[slot/PageSize][slot % PageSize];
+                }
+            }
+
+            internal void Add(in Knot knot)
+            {
+                int slot = (_first+Count) & (Capacity-1);
+                int page = slot/PageSize;
+                if (_pages[page] == null) _pages[page] = new Knot[PageSize];
+                _pages[page][slot % PageSize] = knot;
+                if (Count < Capacity) ++Count;
+                else _first = (_first+1) & (Capacity-1);
+            }
+
+            internal void Retain(int start, int count)
+            {
+                _first = count == 0 ? 0 : (_first+start) & (Capacity-1);
+                Count = count;
+            }
+
+            public IEnumerator<Knot> GetEnumerator()
+            {
+                for (int i = 0; i < Count; ++i) yield return this[i];
+            }
+        }
+
+        private readonly KnotBuffer _knots = new KnotBuffer();
+        internal KnotBuffer Sections => _knots;
         private readonly uint _seed;
+        internal float3 VolumeReference { get; private set; }
+        internal float VolumeRollScale { get; private set; } = 1f;
         private float3 _lastNozzle, _lastTangent, _lastExhaustDirection, _lastNozzleVelocity, _materialAxis;
         private float _distance, _eddyCoordinate, _untilKnot, _heldSeconds, _stripAge;
         private int _strip;
@@ -174,17 +226,20 @@ namespace SP2MissileSmoke
         private bool _hasNozzleGuide;
         private Knot _nozzleGuide, _nozzleAnchor;
         internal bool HasTip { get; private set; }
+        internal bool HasNozzleGuide => HasTip && _hasNozzleGuide;
         internal int AdvancedFrame { get; private set; } = -1;
-        internal Knot Tip { get; private set; }
+        private Knot _tip;
+        internal Knot Tip { get => _tip; private set => _tip = value; }
         internal int RenderCount => _knots.Count + (HasTip ? (_hasNozzleGuide ? 2 : 1) : 0);
 
         internal SmokeTrailHistory(uint seed) { _seed = seed; }
 
-        internal Knot RenderKnot(int index)
+        internal ref readonly Knot RenderKnot(int index)
         {
-            if (index < _knots.Count) return _knots[index];
-            if (!_hasNozzleGuide) return Tip;
-            return index == _knots.Count ? _nozzleGuide : _nozzleAnchor;
+            if (index < _knots.Count) return ref _knots[index];
+            if (!_hasNozzleGuide) return ref _tip;
+            if (index == _knots.Count) return ref _nozzleGuide;
+            return ref _nozzleAnchor;
         }
 
         internal void SetNozzleGuide(float3 position, float3 aft, float length)
@@ -257,6 +312,11 @@ namespace SP2MissileSmoke
             {
                 Break();
                 _strip++;
+                if (_strip == 1)
+                {
+                    VolumeReference = nozzle;
+                    VolumeRollScale = profile.VolumeRollScale();
+                }
                 _stripAge = 0f;
                 _distance = 0f;
                 _eddyCoordinate = 0f;
@@ -348,10 +408,8 @@ namespace SP2MissileSmoke
 
         private void Append(Knot knot)
         {
-            if (_knots.Count == Capacity)
-                _knots.RemoveAt(0);
             knot.Sequence = _nextSequence++;
-            _knots.Add(knot);
+            _knots.Add(in knot);
         }
 
         private Knot MakeKnot(float3 origin, float3 tangent, float step, SmokeProfile profile, float3 exhaustVelocity)
@@ -428,9 +486,7 @@ namespace SP2MissileSmoke
 
         internal void SetWind(int index, float3 wind)
         {
-            Knot knot = _knots[index];
-            knot.Wind = math.all(math.isfinite(wind)) ? wind : float3.zero;
-            _knots[index] = knot;
+            _knots[index].Wind = math.all(math.isfinite(wind)) ? wind : float3.zero;
         }
 
         internal void ApplyAppearance(SmokeAppearance appearance)
@@ -438,15 +494,15 @@ namespace SP2MissileSmoke
             int live = 0;
             for (int i = 0; i < _knots.Count; i++)
             {
-                Knot knot = _knots[i];
+                ref Knot knot = ref _knots[i];
                 if (knot.Age >= appearance.Lifetime)
                     continue;
                 appearance.Apply(ref knot.Profile);
                 knot.RefreshAppearance();
-                _knots[live++] = knot;
+                if (live != i) _knots[live] = knot;
+                ++live;
             }
-            if (live < _knots.Count)
-                _knots.RemoveRange(live, _knots.Count - live);
+            if (live < _knots.Count) _knots.Retain(0, live);
 
             if (HasTip)
             {
@@ -470,17 +526,21 @@ namespace SP2MissileSmoke
         internal void AdvanceForFrame(int frame, float dt, float turbulence, float windScale)
         {
             if (frame >= 0 && AdvancedFrame == frame) return;
-            int live = 0;
+            int first = 0, live = 0;
             for (int i = 0; i < _knots.Count; i++)
             {
-                Knot k = _knots[i];
+                ref Knot k = ref _knots[i];
                 if (k.Age + dt >= k.Profile.Lifetime)
+                {
+                    if (i == first) ++first;
                     continue;
+                }
                 k.Advance(dt, turbulence, windScale);
-                _knots[live++] = k;
+                // Mixed lifetimes can leave a hole inside the retained range.
+                if (first+live != i) _knots[first+live] = k;
+                ++live;
             }
-            if (live < _knots.Count)
-                _knots.RemoveRange(live, _knots.Count - live);
+            if (live < _knots.Count) _knots.Retain(first, live);
             AdvancedFrame = frame;
         }
     }

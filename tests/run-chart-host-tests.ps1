@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$GameDir,
-    [Parameter(Mandatory)][string]$Csc
+    [Parameter(Mandatory)][string]$Csc,
+    [string]$UnityPath
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -22,11 +23,12 @@ $runtime = Join-Path $out 'ChartHostTests.runtimeconfig.json'
 if ($LASTEXITCODE -ne 0) { throw 'Chart host tests failed.' }
 
 $scaleExe = Join-Path $out 'ChartUiScaleTests.exe'
-$scaleSources = @((Join-Path $repo 'src/Map/ChartUiScale.cs'), (Join-Path $repo 'src/Map/ChartInset.cs'),
+$scaleSources = @((Join-Path $repo 'src/Map/ChartUiScale.cs'), (Join-Path $repo 'src/Map/ChartInset.cs'), (Join-Path $repo 'src/Map/ChartChat.cs'),
+    (Join-Path $repo 'src/Map/TacticalChart.Chat.cs'), (Join-Path $repo 'src/Map/TacticalChart.Flight.cs'), (Join-Path $PSScriptRoot 'ChartFlightTests.cs'),
     (Join-Path $repo 'src/Map/ChartBarLayout.cs'), (Join-Path $PSScriptRoot 'ChartUiScaleTests.cs'))
-& $Csc /nologo /target:exe /optimize+ /langversion:7.3 /nowarn:0649 "/reference:$framework/netstandard.dll" "/reference:$unity" "/reference:$core/BepInEx.dll" "/out:$scaleExe" @scaleSources
+& $Csc /nologo /target:exe /optimize+ /langversion:7.3 /nowarn:0649 "/reference:$framework/netstandard.dll" "/reference:$unity" "/reference:$managed/Jundroo.Common.dll" "/reference:$core/BepInEx.dll" "/out:$scaleExe" @scaleSources
 if ($LASTEXITCODE -ne 0) { throw 'Chart scale tests did not compile.' }
-& dotnet exec --runtimeconfig $runtime $scaleExe $core
+& dotnet exec --runtimeconfig $runtime $scaleExe $core $managed
 if ($LASTEXITCODE -ne 0) { throw 'Chart scale tests failed.' }
 
 $bindingExe = Join-Path $out 'ChartInsetBindingTests.exe'
@@ -59,8 +61,14 @@ try {
     Check-Callee $camera 'HandleInput' 'HandleInput'
     Check-Callee $camera 'HandleScroll' 'HandleScroll'
     Check-Callee 'Assets.Scripts.Flight.Cameras.OrbitCameraController' 'Update' 'get_CameraFocalPosition'
+    Check-Callee 'Assets.Scripts.Flight.Cameras.TargetingPodCameraController' 'Update' 'get_mouseScrollDelta'
     Check-Callee 'Assets.Scripts.Flight.UI.Targeting.TargetBoxScriptJuicy' 'GetScreenPos' 'WorldToScreenPoint'
     Check-Callee 'Assets.Scripts.Flight.UI.FlightUIScript' 'UpdateMouseAsJoystick' 'GetMouseAsJoystickAxis'
+    Check-Callee 'Assets.Scripts.Flight.UI.FlightUIScript' 'UpdateMouseLook' 'GetKeyDown'
+    Check-Callee 'Assets.Scripts.UI.UserInterface' 'get_AllowKeyboardInputs' 'get_IsTextInputFocused'
+    foreach ($call in @('ClampString', 'StripRichText', 'SendChatMessageToAllClients')) {
+        Check-Callee 'Assets.Scripts.Flight.UI.MultiplayerChatScript' 'SendChatMessage' $call
+    }
     $ui = $assembly.MainModule.GetType('Assets.Scripts.Flight.UI.FlightUIScript')
     if (($ui.Fields | Where-Object Name -eq '_controls').FieldType.FullName -ne 'Assets.Scripts.Craft.AircraftControls' -or
         ($ui.Fields | Where-Object Name -eq '_mouseAsJoystickWidget').FieldType.FullName -ne 'Assets.Scripts.Flight.UI.MouseAsJoystickWidget') {
@@ -73,5 +81,18 @@ try {
         $field = @($assembly.MainModule.GetType('Assets.Scripts.Flight.Combat.' + $item[0]).Fields | Where-Object Name -eq $item[1])
         if ($field.Count -ne 1 -or $field[0].FieldType.FullName -ne 'System.Single') { throw "Game clock field changed: $item" }
     }
-    Write-Host 'PASS installed game camera and manual input contracts'
+    Write-Host 'PASS installed game camera, keyboard focus, chat and manual input contracts'
 } finally { $assembly.Dispose() }
+
+if (!$UnityPath) { return }
+# Exercise the editor's native IMGUI focus and selection handling without a game or network session.
+$editorManaged = Join-Path (Split-Path -Parent $UnityPath) 'Data\Managed\UnityEngine'
+$refs = 'UnityEngine.CoreModule','UnityEngine.IMGUIModule','UnityEngine.TextRenderingModule',
+    'UnityEngine.InputLegacyModule','UnityEditor.CoreModule','UnityEngine.UIElementsModule' |
+    ForEach-Object { "/reference:$editorManaged\$_.dll" }
+$compiled = Join-Path $out 'ChartChatProbe.dll'
+& $Csc /optimize+ /target:library /nologo /langversion:7.3 "/out:$compiled" "/reference:$framework/netstandard.dll" @refs `
+    "$repo\src\Map\ChartChat.cs" "$repo\src\Map\TacticalChart.Chat.cs" "$PSScriptRoot\ChartChatProbe.cs"
+if ($LASTEXITCODE) { throw 'Chat probe compilation failed.' }
+& "$PSScriptRoot\run-editor-probe.ps1" -UnityPath $UnityPath -Library $compiled -Log "$out\chat-imgui.log" `
+    -Method 'SP2MissileOptimization.Map.ChartChatProbe.Run' -PassMarker 'CHART_IMGUI_PASS'

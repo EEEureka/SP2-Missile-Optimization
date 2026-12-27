@@ -23,12 +23,13 @@ namespace SP2MissileOptimization.Map
         private bool _held, _chartPress;
         private bool _captured;
 
-        internal bool Captures(Rect area)
+        internal bool Captures(Rect area, ChartLayer layer)
         {
             if (_lastFrame == Time.frameCount) return _captured;
             _lastFrame = Time.frameCount;
             var mouse = UnityEngine.Input.mousePosition;
-            bool inside = area.Contains(new Vector2(mouse.x, Screen.height - mouse.y));
+            bool inside = area.Contains(new Vector2(mouse.x, Screen.height - mouse.y)) &&
+                (!layer.Active || layer.HitsMap(new Vector2(mouse.x, mouse.y)));
             bool held = UnityEngine.Input.GetMouseButton(0) || UnityEngine.Input.GetMouseButton(1) || UnityEngine.Input.GetMouseButton(2);
             if (!_held && held) _chartPress = inside;
             bool released = _held && !held;
@@ -37,7 +38,7 @@ namespace SP2MissileOptimization.Map
             return _captured;
         }
 
-        internal void Update(Rect area, bool fullMap)
+        internal void Update(Rect area, bool fullMap, ChartLayer layer)
         {
             if (_canvas == null)
             {
@@ -52,14 +53,16 @@ namespace SP2MissileOptimization.Map
                 hit.GetComponent<Image>().color = Color.clear;
                 _area = default;
             }
-            if (!_canvas.activeSelf) _canvas.SetActive(true);
-            if (_area != area)
+            // The chart image itself shields the HUD when it shares the native menu's canvas.
+            bool shield = !layer.Active;
+            if (_canvas.activeSelf != shield) _canvas.SetActive(shield);
+            if (shield && _area != area)
             {
                 _hit.anchoredPosition = new Vector2(area.x, -area.y);
                 _hit.sizeDelta = area.size;
                 _area = area;
             }
-            Captures(area);
+            Captures(area, layer);
             if (fullMap && !_ownsCursor)
             {
                 _lock = Cursor.lockState;
@@ -98,6 +101,17 @@ namespace SP2MissileOptimization.Map
     [HarmonyPatch]
     internal static class ChartPointerHooks
     {
+        // The game's focus check only sees uGUI and TMP fields. Give IMGUI chat the same shortcut guard.
+        [HarmonyPostfix, HarmonyPatch(typeof(Assets.Scripts.UI.UserInterface), nameof(Assets.Scripts.UI.UserInterface.IsTextInputFocused), MethodType.Getter)]
+        private static void ChatFocus(ref bool __result)
+        {
+            if (!__result && ChartWindow.ChatTyping) __result = true;
+        }
+
+        // First-person mouse look reads Escape even when AllowKeyboardInputs is false.
+        [HarmonyPrefix, HarmonyPatch(typeof(FlightUIScript), "UpdateMouseLook")]
+        private static bool BeforeMouseLook() => !ChartWindow.ChatTyping;
+
         [HarmonyPrefix, HarmonyPatch(typeof(CameraManagerScript), nameof(CameraManagerScript.HandleInput))]
         private static bool BeforePointer() => !ChartWindow.BlockGameMouse;
 
@@ -117,6 +131,10 @@ namespace SP2MissileOptimization.Map
         // still update their camera pose, including the chart orbit and its native HUD projection.
         [HarmonyPrefix, HarmonyPatch(typeof(InteractiveCameraController), nameof(InteractiveCameraController.Update))]
         private static bool BeforeCameraInput() => !ChartWindow.BlockGameMouse;
+
+        // The pod reads mouseScrollDelta directly, without using the interactive camera.
+        [HarmonyPrefix, HarmonyPatch(typeof(TargetingPodCameraController), nameof(TargetingPodCameraController.Update))]
+        private static bool BeforePodZoom() => !ChartWindow.BlockGameMouse;
 
         private static bool MouseOnly(int action)
         {

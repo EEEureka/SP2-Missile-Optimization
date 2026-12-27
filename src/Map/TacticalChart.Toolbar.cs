@@ -201,13 +201,14 @@ namespace SP2MissileOptimization.Map
         // Render above a moved inset without changing its camera texture or the active selection.
         internal void DrawOverlay()
         {
-            if (!MenuOpen && (_shownItem == null || Event.current.type != EventType.Repaint)) return;
+            if (!OverlayOpen && (_shownItem == null || Event.current.type != EventType.Repaint)) return;
             _panelScale = _overlayScale;
             Color saved = GUI.color;
             try
             {
                 GUI.color = Color.white;
                 EnsureStyles(_panelScale);
+                if (_restartOpen) { DrawRestart(); return; }
                 Rect pixels = ChartUiScale.Pixels(_popup, _panelScale);
                 Fill(new Rect(pixels.x+2, pixels.y+3, pixels.width, pixels.height), new Color32(0,0,0,60));
                 Fill(pixels, BarColor);

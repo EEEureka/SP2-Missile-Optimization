@@ -8,6 +8,7 @@ using Assets.Scripts.Flight.Combat;
 using Assets.Scripts.Flight.Combat.Teams;
 using Assets.Scripts.Flight.WorldObjects.Combat.Targets;
 using Assets.Scripts.Multiplayer;
+using SP2MissileOptimization.Map;
 using UnityEngine;
 
 namespace SP2MissileOptimization.Engagement
@@ -431,11 +432,11 @@ namespace SP2MissileOptimization.Engagement
 
         private bool IsHostile(Target target)
         {
-            var aggression = FlightSceneScript.Instance != null
-                ? FlightSceneScript.Instance.TeamAggressionManager
-                : null;
+            var scene = FlightSceneScript.Instance;
+            var aggression = scene != null ? scene.TeamAggressionManager : null;
             return aggression != null &&
-                aggression.GetAggressionLevel(_radar.TeamId, target.TeamId) == AggressionLevel.Hostile;
+                ChartStanding.Read(scene, _radar.TeamId, target,
+                    aggression.GetAggressionLevel(_radar.TeamId, target.TeamId)) == AggressionLevel.Hostile;
         }
 
         private static float SpeedBoundOf(Target target)
@@ -455,7 +456,8 @@ namespace SP2MissileOptimization.Engagement
             return DefaultSpeedBound;
         }
 
-        private bool CanAdmit(Target target) => !EngagementSettings.ProtectedPlayer(target, _radar);
+        private bool CanAdmit(Target target) => !EngagementSettings.ProtectedPlayer(target, _radar) &&
+            ChartStanding.Choice(_scene.LocalPlayer, target) != AggressionLevel.Friendly;
 
         private void RetainInFlightOnly()
         {

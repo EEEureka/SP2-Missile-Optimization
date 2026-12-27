@@ -24,7 +24,19 @@ namespace UnityEngine
 
 namespace Assets.Scripts.Craft
 {
-    internal class AircraftScript { internal bool RemoteAircraft; internal ushort TeamId = 2; }
+    internal class AircraftScript
+    {
+        internal bool RemoteAircraft;
+        internal ushort TeamId = 2;
+        internal Flight.FlightScenePlayer Player;
+    }
+}
+
+namespace Assets.Scripts.Flight { internal class FlightScenePlayer { } }
+
+namespace SP2MissileOptimization.Map
+{
+    internal interface ILaunchOwner { Assets.Scripts.Flight.FlightScenePlayer LaunchPlayer { get; } }
 }
 
 namespace Assets.Scripts.Craft.Parts

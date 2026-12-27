@@ -29,6 +29,7 @@ namespace SP2MissileOptimization
         {
             var m = new MissileScript { Fired = fired, Launched = launched };
             m.PartScript.Aircraft.RemoteAircraft = remote;
+            var owner = m.PartScript.Aircraft.Player = new FlightScenePlayer();
             var id = (remote ? "remote" : "local") + $" fired={fired} launched={launched} event={notified}";
             using (var reader = new TargetLifecycle(FlightSceneScript.Instance))
             {
@@ -49,6 +50,8 @@ namespace SP2MissileOptimization
                     reader.ReadTargets(buffer);
                     Check(buffer.Count == 1 && buffer[0] == original, "retain in reader " + id);
 #if !HISTORICAL
+                    m.PartScript.Aircraft.Player = null;
+                    Check((original as Map.ILaunchOwner)?.LaunchPlayer == owner, "ejection preserves owner " + id);
                     Check(WeaponTargetValidity.IsLiveMissile(original), "shared validity " + id);
 #endif
                     m.Fired = true;

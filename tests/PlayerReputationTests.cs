@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -15,14 +16,17 @@ using Assets.Scripts.Multiplayer;
 using BepInEx.Configuration;
 using HarmonyLib;
 using SP2MissileOptimization.Engagement;
+using SP2MissileOptimization.Map;
 
 namespace Assets.Scripts.Flight
 {
     internal sealed class FlightScenePlayer
     {
-        internal ushort TeamId;
+        public ushort TeamId { get; set; }
+        internal bool IsUnloaded;
         internal NetworkPlayerScript NetworkPlayer = new NetworkPlayerScript();
         internal AircraftScript Aircraft;
+        public void GetAlliesAndEnemies(List<FlightScenePlayer> allies, List<FlightScenePlayer> enemies) { }
     }
     internal sealed class FlightSceneScript
     {
@@ -30,6 +34,8 @@ namespace Assets.Scripts.Flight
         internal UI.FlightUIScript FlightUI = new UI.FlightUIScript();
         internal FlightScenePlayer LocalPlayer = new FlightScenePlayer();
         internal FlightScenePlayer OtherPlayer;
+        internal readonly List<FlightScenePlayer> AllPlayers = new List<FlightScenePlayer>();
+        internal readonly List<FlightScenePlayer> LocalPlayers = new List<FlightScenePlayer>();
         internal FlightScenePlayer GetPlayer(int id) =>
             LocalPlayer?.NetworkPlayer.PlayerId == id ? LocalPlayer :
             OtherPlayer?.NetworkPlayer.PlayerId == id ? OtherPlayer : null;
@@ -39,6 +45,13 @@ namespace Assets.Scripts.Flight
 namespace Assets.Scripts.Flight.Events
 {
     internal sealed class FlightScenePlayerEventArgs { internal FlightScenePlayer Player; }
+}
+namespace Assets.Scripts.Flight.Combat.Teams.Events
+{
+    internal sealed class TeamChangedEventArgs
+    {
+        internal ushort PreviousTeamId, NewTeamId;
+    }
 }
 namespace Assets.Scripts.Flight.Combat.Teams
 {
@@ -60,13 +73,25 @@ namespace Assets.Scripts.Flight.Combat.Teams
 namespace Assets.Scripts.Flight.Combat
 {
     internal interface ITargetLockSource { FlightScenePlayer Player { get; } }
-    internal sealed class TrackedTarget { }
-    internal class Target { public ushort TeamId = 2; public bool IsDead; }
-    internal sealed class TargetingSystem { public object Aircraft = new object(); public ushort TeamId = 1; }
+    internal sealed class TrackedTarget
+    {
+        public Target Target;
+        public AggressionLevel AggressionLevel;
+        public bool IsFriendly => AggressionLevel == AggressionLevel.Friendly;
+        public bool IsHostile => AggressionLevel == AggressionLevel.Hostile;
+    }
+    internal class Target { public ushort TeamId { get; set; } = 2; public bool IsDead; public bool Visible = true; }
+    internal sealed class TargetingSystem
+    {
+        public AircraftScript Aircraft = new AircraftScript();
+        public ushort TeamId = 1;
+        public readonly List<TrackedTarget> Targets = new List<TrackedTarget>();
+        public TrackedTarget AddTarget(Target target) => new TrackedTarget { Target = target };
+    }
 }
 namespace Assets.Scripts.Multiplayer
 {
-    internal sealed class NetworkPlayerScript { internal int PlayerId; internal bool IsNPC; }
+    internal sealed class NetworkPlayerScript { internal int PlayerId; internal bool IsNPC, IsOwner; }
     internal sealed class NetworkAircraftScript
     {
         internal FlightScenePlayer Player;
@@ -75,6 +100,7 @@ namespace Assets.Scripts.Multiplayer
     }
     internal sealed class PlayerTarget : Target
     {
+        internal FlightScenePlayer Player;
         internal void Alert(bool locked, ITargetLockSource source, TrackedTarget tracked) { }
     }
 }
@@ -83,13 +109,15 @@ namespace Assets.Scripts.Craft
     internal sealed class AircraftScript
     {
         internal FlightScenePlayer Player;
+        internal bool RemoteAircraft;
+        internal TargetingSystem TargetingSystem;
         public void HandleExplosiveBlast(object parts, float a, float b, float c, object origin,
             AircraftScript owner, object others) { }
     }
 }
 namespace Assets.Scripts.Craft.Parts
 {
-    internal sealed class PartScript { public void OnDamaged() { } }
+    internal sealed class PartScript { internal AircraftScript Aircraft; public void OnDamaged() { } }
 }
 namespace Assets.Scripts.Flight.Explosions
 {
@@ -97,7 +125,8 @@ namespace Assets.Scripts.Flight.Explosions
 }
 namespace Assets.Scripts.Flight.WorldObjects.Combat.Targets
 {
-    internal sealed class EnemyWeaponMissileTarget : Target { }
+    internal sealed class EnemyWeaponMissileTarget : Target { internal MissileScript Missile; }
+    internal sealed class MissileScript { internal PartScript PartScript; }
 }
 namespace SP2MissileOptimization.Engagement
 {
@@ -145,7 +174,24 @@ internal sealed class PlayerReputationTests : ITargetLockSource
                 Check(manager.Changes == 3 && manager.Level == AggressionLevel.Hostile, "Lost unrelated updates");
             }
         }
-        Console.WriteLine("PASS local player reputation, mode changes, other players and independent updates");
+        local.Player.TeamId = 11;
+        other.Player.TeamId = 12;
+        other.Player.NetworkPlayer.IsNPC = other.Player.NetworkPlayer.IsOwner = true;
+        var wing = new PlayerReputationTests { Player = new FlightScenePlayer { TeamId = 11 } };
+        wing.Player.NetworkPlayer.IsNPC = wing.Player.NetworkPlayer.IsOwner = true;
+        var contact = new PlayerTarget { TeamId = 12, Player = other.Player };
+        ChartStanding.Set(local.Player, contact, AggressionLevel.Hostile);
+        manager.Changes = 0;
+        apply(manager, 12, 11, AggressionLevel.Hostile, wing);
+        apply(manager, 11, 12, AggressionLevel.Hostile, other);
+        Check(manager.Changes == 0, "AI lock exported a local choice.");
+        apply(manager, 13, 11, AggressionLevel.Hostile, wing);
+        other.Player.NetworkPlayer.IsOwner = false;
+        apply(manager, 11, 12, AggressionLevel.Hostile, other);
+        ChartStanding.Set(local.Player, contact, null);
+        apply(manager, 12, 11, AggressionLevel.Hostile, wing);
+        Check(manager.Changes == 3, "A remote or unrelated lock was suppressed.");
+        Console.WriteLine("PASS local player reputation, AI alert isolation, mode changes, other players and independent updates");
     }
 
     private static void VerifyHitReputation()
@@ -256,6 +302,7 @@ internal sealed class PlayerReputationTests : ITargetLockSource
         EngagementSettings.Bind(config);
         VerifyReputation();
         VerifyHitReputation();
+        ChartStandingTests.Run();
         var ui = new EngagementPreferences(config);
         var flags = new[] { ui.HostilePlayers, ui.HostileMissiles, ui.NeutralPlayers, ui.NeutralMissiles };
         var own = new TargetingSystem();
@@ -275,6 +322,25 @@ internal sealed class PlayerReputationTests : ITargetLockSource
             }
         }
         manager.Level = AggressionLevel.Hostile;
+        manager.Changes = 0;
+        var local = FlightSceneScript.Instance.LocalPlayer;
+        own.TeamId = local.TeamId;
+        var owner = player.Player = new FlightScenePlayer { TeamId = player.TeamId };
+        marker.Missile = new MissileScript { PartScript = new PartScript { Aircraft = new AircraftScript { Player = owner } } };
+        Check(ChartStanding.Set(local, player, AggressionLevel.Friendly) &&
+            !EngagementSettings.Allows(player, own) && !EngagementSettings.Allows(marker, own),
+            "Friendly pilot and missile excluded together");
+        Check(ChartStanding.Set(local, player, AggressionLevel.Neutral) &&
+            EngagementSettings.Allows(player, own) && EngagementSettings.Allows(marker, own),
+            "Neutral pilot and missile follow solo rules");
+        manager.Level = AggressionLevel.Neutral;
+        Assets.Scripts.Game.Instance.NetworkGameManager.SteamLobbyManager.IsInLobby = true;
+        Check(ChartStanding.Set(local, player, AggressionLevel.Hostile) &&
+            EngagementSettings.ProtectedPlayer(player, own) && !EngagementSettings.Allows(player, own) &&
+            EngagementSettings.Allows(marker, own), "Local hostile designation cannot lift room protection");
+        Assets.Scripts.Game.Instance.NetworkGameManager.SteamLobbyManager.IsInLobby = false;
+        owner.IsUnloaded = true;
+        Check(!ChartStanding.Choice(local, marker).HasValue && manager.Changes == 0, "No room writes or stale marks");
         player.IsDead = true;
         Check(!EngagementSettings.Allows(player, own) && !EngagementSettings.Allows(null, own), "Invalid entry included");
         Console.WriteLine("PASS all 16 live preference combinations, friendly, unknown and unavailable entries");

@@ -59,6 +59,7 @@ namespace SP2MissileOptimization.Map
 
         public void Dispose()
         {
+            CloseChat();
             CancelPan();
             ChartWeaponSelectionPatch.Selected -= OnNativeWeaponSelected;
             _data.TargetUnregistered -= OnTargetRemoved;
@@ -73,6 +74,8 @@ namespace SP2MissileOptimization.Map
             if (_panControl != 0 && GUIUtility.hotControl == _panControl) GUIUtility.hotControl = 0;
             _panControl = 0;
             _previousClick = null;
+            CancelPodDrag();
+            _restartOpen = false;
             ResetToolbar();
         }
 
@@ -87,7 +90,7 @@ namespace SP2MissileOptimization.Map
             if (!ReferenceEquals(radar, _radar))
             {
                 _selected = _previousClick = null;
-                ResetToolbar();
+                CancelPan();
                 _page = 0;
                 _salvo.Sync(null, true);
                 _centerOffset = Vector3.zero;
@@ -134,7 +137,11 @@ namespace SP2MissileOptimization.Map
                 var bounds = new Rect(0, 0, rect.width, rect.height);
                 Fill(bounds, PanelColor);
                 var sea = new Rect(0, top, rect.width, rect.height - top - bottom);
-                if (!compact) DismissMenuOutside(sea.yMax);
+                if (!compact)
+                {
+                    DismissMenuOutside(sea.yMax);
+                    DismissRestartOutside(panel);
+                }
                 DrawSea(sea, compact, rect.position + sea.position);
                 if (!compact)
                 {
@@ -164,8 +171,10 @@ namespace SP2MissileOptimization.Map
                 float mpp = _span / view.height;
                 Vector2 own = ChartProjection.Point(_own, center, view.center, mpp);
                 Vector2 pointer = Event.current.mousePosition;
-                bool covered = !compact && (MenuOpen || InsetUnderPointer || ClockBounds(view).Contains(pointer)
+                bool covered = !compact && (OverlayOpen || InsetUnderPointer || ClockBounds(view).Contains(pointer)
+                    || ChatUnderPointer
                     || _selected != null && SelectionRect(view).Contains(pointer));
+                covered |= HandlePodInput(view, center, mpp, compact, covered);
                 var hover = !covered && view.Contains(Event.current.mousePosition)
                     ? Hit(Event.current.mousePosition, center, view.center, mpp, compact) : null;
                 if (Event.current.type == EventType.Repaint)
@@ -191,8 +200,8 @@ namespace SP2MissileOptimization.Map
                         if (view.Contains(p)) DrawSymbol(view, track, p, compact);
                     }
                     if (_radar != null && view.Contains(own)) DrawOwn(view, own, compact);
+                    DrawPods(view, center, mpp, compact);
                     DrawScale(view, mpp, compact);
-                    if (!compact && _selected != null) DrawSelection(view);
                 }
                 HandleNavigation(view, hover, own, mpp, compact, covered);
                 if (!compact)
@@ -200,7 +209,8 @@ namespace SP2MissileOptimization.Map
                     bool enabled = GUI.enabled;
                     try
                     {
-                        GUI.enabled = enabled && !MenuOpen && !InsetUnderPointer;
+                        GUI.enabled = enabled && !OverlayOpen && !InsetUnderPointer;
+                        if (_selected != null) DrawSelection(view);
                         DrawClock(view);
                     }
                     finally { GUI.enabled = enabled; }

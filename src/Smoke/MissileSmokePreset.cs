@@ -21,19 +21,27 @@ namespace SP2MissileSmoke
         internal const float ExhaustDeceleration = 2513.08f;
         internal const float GlowReferenceLengthMeters = 50.5f;
         internal const float NozzleLightIntensity = 1000f;
+        private const float NozzleSofteningSquared = 48f;
 
         // URP's range fade uses distance squared times 1/range². Halve the previous
         // coefficient independently of brightness so dimming the lamp keeps its reach.
         internal const float NozzleLightDistanceCoefficient = 0.5f / 27000f;
         internal const float NozzleLightRangeSquared = 1f / NozzleLightDistanceCoefficient;
 
-        internal static float NozzleSmokeEnergy(float distanceSq)
+        internal static float NozzleSmokeEnergy(float distanceSq) =>
+            NozzleSmokeEnergy(distanceSq, NozzleLightIntensity, NozzleLightDistanceCoefficient, out _);
+
+        internal static float NozzleSmokeEnergy(float distanceSq, float intensity, float inverseRangeSq,
+            out float gradientScale)
         {
-            if (!(distanceSq < NozzleLightRangeSquared)) return 0f;
-            float fraction = distanceSq * NozzleLightDistanceCoefficient;
+            float fraction = distanceSq * inverseRangeSq;
+            if (!(fraction < 1f)) { gradientScale = 0f; return 0f; }
             float fade = 1f - fraction * fraction;
             // The finite near-field term keeps smoke at the emitter from blowing out.
-            return NozzleLightIntensity * fade * fade / (distanceSq + 48f);
+            float inv = 1f / (distanceSq + NozzleSofteningSquared);
+            float scale = intensity * fade * inv;
+            gradientScale = 2f * scale * (fade * inv + 4f * fraction * inverseRangeSq);
+            return scale * fade;
         }
 
         internal static float ResolveDiameter(float diameter) =>

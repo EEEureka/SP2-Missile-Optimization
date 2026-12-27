@@ -9,18 +9,27 @@ namespace SP2MissileSmoke
         private static Texture2D _loopAtlas;
         private static bool _loopsUnavailable;
         private readonly bool _layered;
+        private Texture2D _contrailAtlas;
         private float _distortion;
 
-        private int SheetColumns => _layered ? SmokeLoop.Columns : Frames;
-        private int SheetRows => _layered ? SmokeLoop.Rows : Rows;
+        // Draw captures the texture on the main thread. Packing workers only read its identity.
+        private bool Contrail => !ReferenceEquals(_contrailAtlas, null);
+        private int SheetColumns => Contrail ? SmokeAtlas.ContrailColumns : _layered ? SmokeLoop.Columns : Frames;
+        private int SheetRows => Contrail ? SmokeAtlas.ContrailRows : _layered ? SmokeLoop.Rows : Rows;
+        private float SheetInset => Contrail ? SmokeAtlas.ContrailInset : TileInset;
 
-        private void BindAtlas(MaterialPropertyBlock properties)
+        private void Tile(in Billboard puff, out int row, out float frame)
         {
-            properties.SetTexture("_BaseMap", _layered ? _loopAtlas : _atlas);
-            if (_useInstances)
-                properties.SetVector(ParticleProperties.Sheet,
-                    new Vector4(1f, SheetColumns, 1f / SheetColumns, 1f / SheetRows));
+            row = puff.Variant;
+            frame = _layered ? puff.LoopFrame : (Frames - 1) * puff.Age;
+            if (!Contrail) return;
+
+            // IceClouds animates independently of the legacy loop atlas.
+            row = puff.Mist ? 0 : 1 + (row & 1);
+            frame = puff.Mist ? (SmokeAtlas.ContrailColumns - 2) * puff.Age : puff.LoopFrame;
         }
+
+        private Texture2D SheetTexture => _contrailAtlas ?? (_layered ? _loopAtlas : _atlas);
 
         internal static void PrewarmAtlas()
         {
